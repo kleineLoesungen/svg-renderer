@@ -1,0 +1,5 @@
+<!-- name: Kopf -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 96" width="52" height="96">
+  <!-- Kopf: Drehzentrum (26,48) liegt auf dem unteren Rand -> Ansatzpunkt Hals -->
+  <circle cx="26" cy="26" r="22" fill="#f1c9a5" stroke="#7c5a3a" stroke-width="3"/>
+</svg>

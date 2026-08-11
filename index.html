@@ -1,0 +1,2424 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SVG Renderer</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #1a1d24;
+      --border: #2a2f3a;
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --accent: #4f8cff;
+      --accent-hover: #3b78f0;
+      --danger: #ff5c5c;
+      --ok: #3ddc84;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header .hint { color: var(--muted); font-size: 13px; }
+    /* Palette-Menü (nur mobil sichtbar) — Desktop/Tablet: normal versteckt. */
+    .palette-toggle, .palette-close { display: none; }
+    .palette-backdrop { display: none; }
+    main {
+      flex: 1;
+      display: grid;
+      /* Palette skaliert mit, die beiden Panes teilen sich den Rest.
+         minmax(0, 1fr) statt 1fr: verhindert, dass breite Inhalte (Vorschau,
+         Quelltext) die Spalten aufblähen und horizontalen Überlauf erzeugen. */
+      grid-template-columns: clamp(190px, 17vw, 260px) minmax(0, 1fr) minmax(0, 1fr);
+      gap: 1px;
+      background: var(--border);
+      min-height: 0;
+    }
+    /* Element-Palette */
+    .palette-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: grid;
+      /* minmax(0, 1fr) statt 1fr: sonst blähen lange, nicht umbrechende
+         Element-Namen die Spalten auf min-content auf -> die Palette läuft
+         über den (schmalen) Spaltenrand hinaus und wird abgeschnitten. */
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      align-content: start;
+    }
+    .element {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;   /* Karte darf unter ihre Inhaltsbreite schrumpfen */
+      transition: border-color 0.12s, transform 0.08s;
+    }
+    .element:hover { border-color: var(--accent); }
+    .element:active { transform: scale(0.96); }
+    .element .thumb {
+      width: 100%;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .element .thumb svg { max-width: 100%; max-height: 64px; height: auto; }
+    .element .name {
+      font-size: 11px;
+      color: var(--muted);
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+    .palette-empty { color: var(--muted); font-size: 12px; padding: 14px; line-height: 1.5; }
+    /* Gruppen-Abschnitt (Unterordner in elements/): spannt beide Palette-Spalten,
+       darin eine eigene 2-Spalten-Zeile für die Elemente dieser Gruppe. */
+    .palette-group { grid-column: 1 / -1; }
+    .palette-group-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      width: 100%; background: transparent; border: none; font-family: inherit;
+      color: var(--muted); font-size: 12px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.5px;
+      padding: 6px 4px; cursor: pointer; text-align: left;
+    }
+    .palette-group-header:hover { color: var(--text); }
+    .palette-group-header .chev { font-size: 10px; transition: transform 0.15s; }
+    .palette-group.collapsed .palette-group-header .chev { transform: rotate(-90deg); }
+    .palette-group-items {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px; padding-bottom: 8px;
+    }
+    .palette-group.collapsed .palette-group-items { display: none; }
+    .pane {
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;   /* erlaubt der Spalte zu schrumpfen statt überzulaufen */
+    }
+    .pane-header {
+      padding: 8px 14px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    textarea {
+      flex: 1;
+      width: 100%;
+      resize: none;
+      border: none;
+      outline: none;
+      background: var(--panel);
+      color: var(--muted);
+      font-family: "SF Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      padding: 14px;
+      tab-size: 2;
+    }
+    .preview-wrap {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background:
+        linear-gradient(45deg, #16181e 25%, transparent 25%),
+        linear-gradient(-45deg, #16181e 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #16181e 75%),
+        linear-gradient(-45deg, transparent 75%, #16181e 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+      background-color: #1c1f26;
+    }
+    #preview { max-width: 100%; max-height: 100%; }
+    /* touch-action: none -> beim Ziehen scrollt/zoomt der Browser nicht mit. */
+    #preview svg { max-width: 100%; height: auto; display: block; touch-action: none; }
+    /* Element-Gruppen sind zum Verschieben anfassbar; Pfeile nur über Griffe. */
+    #preview g[data-gid]:not([data-arrow]) { cursor: move; }
+    #preview .drag-handle { cursor: grab; }
+    body.dragging { cursor: grabbing !important; user-select: none; }
+    body.dragging #preview svg, body.dragging .drag-handle { cursor: grabbing; }
+    .error {
+      color: var(--danger);
+      font-family: monospace;
+      font-size: 13px;
+      padding: 14px;
+      white-space: pre-wrap;
+    }
+    .toolbar { display: flex; gap: 8px; align-items: center; }
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    button:hover { background: #23262f; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    label.scale {
+      font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px;
+    }
+    label.scale select {
+      background: var(--panel); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 6px; font-size: 12px;
+    }
+    kbd {
+      background: #23262f; border: 1px solid var(--border); border-bottom-width: 2px;
+      border-radius: 4px; padding: 1px 5px; font-size: 11px; font-family: monospace;
+    }
+    /* Tabs im mittleren Bereich (Gruppen / Quelltext) */
+    .tabs { display: flex; gap: 4px; }
+    .tab {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 4px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;
+      border-radius: 6px;
+    }
+    .tab:hover { color: var(--text); background: #23262f; }
+    .tab.active { color: var(--text); background: var(--panel); border-color: var(--border); }
+    /* Gruppen-Liste mit Verschiebe-Buttons */
+    .layers { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+    .layers-bar {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 8px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .layers-bar label.ctl { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .layers-bar input[type=number], .layers-bar select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 6px; font-size: 12px; width: 60px;
+    }
+    .layers-bar select { width: auto; }
+    .layers-bar input[type=color] {
+      width: 30px; height: 26px; padding: 0; border: 1px solid var(--border);
+      border-radius: 6px; background: var(--bg); cursor: pointer;
+    }
+    .layers-bar input[type=color][hidden] { display: none; }
+    .layers-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .layer {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-wrap: wrap; row-gap: 8px;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 8px 6px 10px;
+    }
+    .layer:hover { border-color: var(--accent); }
+    .layer-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .layer-title { font-family: monospace; display: flex; align-items: baseline; gap: 6px; }
+    .layer-idx { color: var(--muted); font-size: 11px; }
+    .layer-tag { color: var(--text); font-weight: 600; font-size: 13px; }
+    .layer-id { color: var(--muted); font-size: 11px; }
+    .link-select { width: 14px; height: 14px; cursor: pointer; accent-color: var(--accent); }
+    .link-badge {
+      border: none; border-radius: 999px; width: 18px; height: 18px; padding: 0;
+      font-size: 10px; line-height: 1; display: inline-flex; align-items: center;
+      justify-content: center; color: #fff; cursor: pointer; flex-shrink: 0;
+    }
+    .layer-coords { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+    .layer-motion { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+    .layer-motion select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+    .layer-coords label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 2px; }
+    .layer-coords input[type=number] {
+      width: 52px; background: var(--panel); color: var(--text);
+      border: 1px solid var(--border); border-radius: 5px; padding: 2px 4px; font-size: 12px;
+    }
+    /* Zwischenpunkte eines Pfeils (P1, P2, …) — je eine Zeile mit X/Y + ✕. */
+    .arrow-waypoints { display: flex; flex-direction: column; gap: 4px; }
+    .wp-tag { font-size: 11px; color: var(--muted); min-width: 20px; font-variant-numeric: tabular-nums; }
+    .wp-add { padding: 3px 9px; font-size: 12px; }
+    .wp-del {
+      padding: 0; width: 22px; height: 22px; font-size: 12px; color: var(--muted);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .wp-del:hover { color: var(--danger); border-color: var(--danger); }
+    .layer-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .dpad { display: grid; grid-template-columns: repeat(3, 26px); grid-template-rows: repeat(3, 22px); gap: 2px; }
+    .dpad button { padding: 0; font-size: 13px; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
+    .dpad .up { grid-area: 1 / 2; } .dpad .left { grid-area: 2 / 1; }
+    .dpad .right { grid-area: 2 / 3; } .dpad .down { grid-area: 3 / 2; }
+    .reorder, .rotate { display: flex; flex-direction: column; gap: 2px; }
+    .reorder button, .rotate button { padding: 0; width: 26px; height: 22px; font-size: 11px; display: flex; align-items: center; justify-content: center; }
+    .rotate button { font-size: 14px; }
+    .del-btn {
+      padding: 0; width: 28px; height: 28px; font-size: 15px; color: var(--muted);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .del-btn:hover { color: var(--danger); border-color: var(--danger); }
+    .layers-empty { color: var(--muted); font-size: 12px; padding: 14px; line-height: 1.5; }
+    /* Hervorhebung der Gruppe in der Vorschau beim Überfahren einer Zeile */
+    .svg-hl { outline: 2px dashed var(--accent); outline-offset: 2px; }
+    /* Unter ~900px reicht die Breite für drei Spalten nicht mehr: Palette nach
+       oben, darunter Gruppen + Vorschau nebeneinander (Tablet-Rückfall). */
+    @media (max-width: 900px) {
+      main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+      .pane.palette { grid-column: 1 / -1; grid-row: 1; }
+      .palette-list { grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); max-height: 180px; }
+    }
+    /* Mobil: kompakter Header, Palette als ausklappbares Menü, Gruppen über
+       Vorschau gestapelt, und die Einstellungen scrollen mit der Gruppenliste. */
+    @media (max-width: 640px) {
+      /* Header schlanker halten (Höhe sparen), langer Hinweistext weg. */
+      header { padding: 8px 12px; gap: 8px; }
+      header h1 { font-size: 15px; }
+      header .hint { display: none; }
+      .palette-toggle {
+        display: inline-flex; align-items: center; gap: 6px;
+        font-size: 13px; padding: 6px 10px; white-space: nowrap;
+      }
+
+      /* Kopfzeilen der Panes dürfen umbrechen statt zu überlaufen. */
+      .pane-header { flex-wrap: wrap; row-gap: 6px; }
+
+      /* Nur noch zwei Bereiche im Fluss: Gruppen über Vorschau. */
+      main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+
+      /* Palette als Off-Canvas-Schublade (aus dem Fluss genommen). */
+      .pane.palette {
+        position: fixed; inset: 0 auto 0 0;
+        width: min(82vw, 320px); z-index: 60;
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+        box-shadow: 2px 0 20px rgba(0, 0, 0, 0.55);
+      }
+      body.palette-open .pane.palette { transform: none; }
+      .palette-close {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 28px; height: 28px; padding: 0; font-size: 15px; color: var(--muted);
+      }
+      /* Schublade füllt die volle Höhe: Liste scrollt, kein 180px-Deckel. */
+      .palette-list { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); max-height: none; }
+
+      /* Abdunklung hinter der offenen Schublade (Klick schließt). */
+      body.palette-open .palette-backdrop {
+        display: block; position: fixed; inset: 0; z-index: 55; background: rgba(0, 0, 0, 0.5);
+      }
+
+      /* Allgemeine Einstellungen (Breite/Höhe/…) scrollen zusammen mit der
+         Gruppenliste, statt als fixe Leiste oben zu kleben. */
+      #groups { overflow-y: auto; }
+      .layers-list { overflow-y: visible; flex: 0 0 auto; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <button id="palette-toggle" class="palette-toggle" type="button" aria-label="Elemente ein-/ausblenden">☰ Elemente</button>
+    <h1>SVG Renderer</h1>
+    <span class="hint">Elemente aus der Palette als Gruppe hinzufügen · Gruppen verschieben oder einem Pfeil folgen lassen · als SVG, PNG oder GIF herunterladen</span>
+  </header>
+
+  <main>
+    <!-- Palette: vordefinierte Elemente (Klick fügt sie als Gruppe hinzu) -->
+    <section class="pane palette">
+      <div class="pane-header">
+        <span>Elemente</span>
+        <button id="palette-close" class="palette-close" type="button" aria-label="Menü schließen">✕</button>
+      </div>
+      <div class="palette-list" id="palette"></div>
+    </section>
+
+    <!-- Mitte: Gruppen-Navigation (Vordergrund) + Quelltext (Hintergrund) -->
+    <section class="pane">
+      <div class="pane-header">
+        <div class="tabs">
+          <button class="tab active" data-tab="groups" type="button">Gruppen</button>
+          <button class="tab" data-tab="source" type="button">Quelltext</button>
+        </div>
+        <div class="toolbar">
+          <button id="add-arrow">＋ Pfeil</button>
+          <button id="example">Beispiel</button>
+          <button id="clear">Leeren</button>
+          <button id="load-source" hidden title="Den Text unten als neue Szene übernehmen">Laden</button>
+        </div>
+      </div>
+
+      <!-- Tab „Gruppen": Szene aus Element-Gruppen, einzeln verschiebbar -->
+      <div id="groups" class="layers">
+        <div class="layers-bar">
+          <label class="ctl">Breite <input id="canvas-w" type="number" min="1" step="10" value="400"></label>
+          <label class="ctl">Höhe <input id="canvas-h" type="number" min="1" step="10" value="300"></label>
+          <label class="ctl">Schritt
+            <select id="step">
+              <option value="1">1</option>
+              <option value="5" selected>5</option>
+              <option value="10">10</option>
+              <option value="25">25</option>
+            </select>
+          </label>
+          <label class="ctl">Hintergrund
+            <select id="bg-mode">
+              <option value="none" selected>Transparent</option>
+              <option value="color">Farbe</option>
+              <option value="pattern">Muster</option>
+            </select>
+          </label>
+          <select id="bg-pattern-type" hidden title="Mustertyp">
+            <option value="lin-h">Linear horizontal</option>
+            <option value="lin-v">Linear vertikal</option>
+            <option value="dots">Punkte</option>
+            <option value="diamonds">Rauten</option>
+          </select>
+          <input id="bg-color" type="color" value="#ffffff" hidden title="Farbe / Vordergrund">
+          <input id="bg-color2" type="color" value="#4f8cff" hidden title="Zweite Farbe (Muster-Hintergrund)">
+          <button id="link-btn" type="button" disabled title="Ausgewählte Gruppen verknüpfen, damit sie sich beim Verschieben gemeinsam bewegen">🔗 Verknüpfen</button>
+        </div>
+        <div class="layers-list" id="groups-list"></div>
+      </div>
+
+      <!-- Tab „Quelltext": zeigt das erzeugte SVG und erlaubt, eigenen/eingefügten
+           SVG-Quelltext per „Laden" als neue Szene zu übernehmen. -->
+      <textarea id="input" spellcheck="false" hidden
+        placeholder="Hier ein zuvor mit diesem Drawer erzeugtes SVG einfügen und auf „Laden" klicken."></textarea>
+    </section>
+
+    <!-- Rechts: gerenderte Vorschau der Szene + Download -->
+    <section class="pane">
+      <div class="pane-header">
+        <span>Vorschau</span>
+        <div class="toolbar">
+          <label class="scale">PNG-Skalierung
+            <select id="scale">
+              <option value="1">1×</option>
+              <option value="2" selected>2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
+            </select>
+          </label>
+          <button id="anim-toggle" title="Keine Gruppe folgt aktuell einem Pfeil">▶ Start</button>
+          <button id="dl-svg">SVG ↓</button>
+          <button id="dl-png">PNG ↓</button>
+          <button id="dl-gif" title="Nur sinnvoll, wenn mindestens eine Gruppe einem Pfeil folgt">GIF ↓</button>
+        </div>
+      </div>
+      <div class="preview-wrap">
+        <div id="preview"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Abdunklung hinter dem Palette-Menü (nur mobil sichtbar, schließt bei Klick) -->
+  <div id="palette-backdrop" class="palette-backdrop"></div>
+
+  <!-- Von build-elements.sh generiert: definiert window.ELEMENTS -->
+  <script src="elements-data.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const input = $('input');     // Quelltext-Ansicht (read-only)
+    const preview = $('preview');
+
+    // ---- Szenen-Modell -----------------------------------------------------
+    // Die Szene ist die Quelle der Wahrheit; aus ihr wird das SVG erzeugt.
+    // Jede Gruppe = ein aus der Palette hinzugefügtes Element mit Position.
+    // background: null = transparent
+    //   | { type: 'solid', color }
+    //   | { type: 'pattern', pattern: 'lin-h'|'lin-v'|'dots'|'diamonds', c1, c2 }
+    const scene = { width: 400, height: 300, background: null, groups: [] };
+    let gidCounter = 0;            // fortlaufende ID für stabile Gruppen-Referenzen
+    let linkCounter = 0;           // fortlaufende ID für Verknüpfungen (gemeinsames Verschieben)
+    const linkSelection = new Set();   // Gruppen-IDs, aktuell zum Verknüpfen ausgewählt
+
+    // ---- Standardwerte beim Laden -----------------------------------------
+    // Hier fest voreinstellbar — und zur Laufzeit per URL-Parameter überschreibbar:
+    //   ?w=600&h=400&bg=%234caf50&example=0
+    //   bg: 'transparent' (oder weglassen) | ein Farbwert (#rrggbb, rrggbb, css-Name)
+    //   example: 0/1 (bzw. false/true) — Beispiel-Szene laden oder leer starten
+    const DEFAULTS = { width: 400, height: 300, bg: 'transparent', example: true };
+
+    // ---- Persistenz (localStorage) -----------------------------------------
+    // Die komplette Szene wird gespeichert, damit sie einen Reload übersteht.
+    const STORAGE_KEY = 'svg-renderer-scene';
+
+    // Während eines Drags nicht bei jeder Mausbewegung speichern — einmal am Ende.
+    let suppressSave = false;
+
+    // Szene (inkl. Gruppen und laufender ID) sichern. Fehler still ignorieren
+    // (privater Modus / Speicher voll dürfen die App nicht lahmlegen).
+    function saveScene() {
+      if (suppressSave) return;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ v: 1, scene, gidCounter, linkCounter }));
+      } catch (e) { /* Speichern nicht möglich -> ignorieren */ }
+    }
+
+    // Gespeicherten Stand in die Szene laden. Gibt true zurück, wenn ein
+    // gültiger Stand wiederhergestellt wurde, sonst false.
+    function loadSavedScene() {
+      let data;
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return false;
+        data = JSON.parse(raw);
+      } catch (e) { return false; }
+      const s = data && data.scene;
+      if (!s || !Array.isArray(s.groups)) return false;
+      scene.width = Math.max(1, parseInt(s.width, 10) || 400);
+      scene.height = Math.max(1, parseInt(s.height, 10) || 300);
+      scene.background = s.background || null;
+      // Ältere Pfeile (einzelner Kontrollpunkt cx/cy) auf die Zwischenpunkt-
+      // Liste migrieren: ein geschwungener Alt-Pfeil bekommt den Punkt als
+      // Zwischenpunkt, ein gerader keine (er blieb ja gerade).
+      scene.groups = s.groups.map((g) => {
+        if (g.kind === 'arrow' && !Array.isArray(g.points)) {
+          g.points = (g.curved && typeof g.cx === 'number') ? [{ x: g.cx, y: g.cy }] : [];
+          delete g.cx; delete g.cy;
+        }
+        g.linkId = g.linkId || null;   // ältere Szenen kennen noch keine Verknüpfung
+        if (g.kind === 'arrow') g.dotted = g.dotted || false;   // dito für „gepunktet"
+        if (g.kind === 'element') {   // dito für Bewegung entlang eines Pfeils
+          g.motionPathId = g.motionPathId || null;
+          g.motionDuration = g.motionDuration || 3;
+          g.motionDelay = g.motionDelay || 0;
+          g.motionRotate = g.motionRotate || false;
+          g.motionLoop = g.motionLoop !== false;
+        }
+        return g;
+      });
+      gidCounter = parseInt(data.gidCounter, 10) || 0;
+      linkCounter = parseInt(data.linkCounter, 10) || 0;
+      return true;
+    }
+
+    // Bedienelemente an die (wiederhergestellte) Szene angleichen.
+    function syncControlsFromScene() {
+      $('canvas-w').value = scene.width;
+      $('canvas-h').value = scene.height;
+      const bg = scene.background;
+      const isHex = (c) => /^#[0-9a-fA-F]{6}$/.test(c || '');
+      if (!bg) {
+        $('bg-mode').value = 'none';
+      } else if (bg.type === 'solid') {
+        $('bg-mode').value = 'color';
+        if (isHex(bg.color)) $('bg-color').value = bg.color;
+      } else if (bg.type === 'pattern') {
+        $('bg-mode').value = 'pattern';
+        $('bg-pattern-type').value = bg.pattern;
+        if (isHex(bg.c1)) $('bg-color').value = bg.c1;
+        if (isHex(bg.c2)) $('bg-color2').value = bg.c2;
+      }
+      $('bg-pattern-type').hidden = $('bg-mode').value !== 'pattern';
+      $('bg-color').hidden = $('bg-mode').value === 'none';
+      $('bg-color2').hidden = $('bg-mode').value !== 'pattern';
+    }
+
+    let lastValidSvg = '';
+
+    // Zahl kompakt formatieren (max. 3 Nachkommastellen, keine Float-Reste).
+    function fmt(n) { return String(Math.round(n * 1000) / 1000); }
+
+    // Text für Attributwerte absichern.
+    function esc(s) {
+      return String(s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    // Aus einem beliebigen SVG-Text nur das <svg>-Element extrahieren und
+    // normalisiert zurückgeben (entfernt z. B. führende Kommentare).
+    function extractSvg(str) {
+      const doc = new DOMParser().parseFromString(str, 'image/svg+xml');
+      const svg = doc.querySelector('svg');
+      if (!svg || doc.querySelector('parsererror')) return null;
+      return new XMLSerializer().serializeToString(svg);
+    }
+
+    // Neue Gruppe: Position, Rotation 0, Maße fürs Drehzentrum, und ob sie
+    // bearbeitbaren Text enthält (dann bietet die Liste ein „Text bearbeiten").
+    function makeGroup(name, inner, x, y) {
+      const doc = new DOMParser().parseFromString(inner, 'image/svg+xml');
+      const el = doc.querySelector('svg');
+      const { w, h } = el ? svgDimensions(el) : { w: 100, h: 100 };
+      const editable = !!(el && el.querySelector('text'));
+      return {
+        kind: 'element', id: 'g' + (++gidCounter), name, svg: inner, x, y, rot: 0, scale: 1, w, h, editable, linkId: null,
+        // Bewegung entlang eines Pfeils (siehe motionPathGroup/motionMarkup): motionPathId
+        // verweist auf die id einer Pfeil-Gruppe in derselben Szene, oder null (keine Bewegung).
+        motionPathId: null, motionDuration: 3, motionDelay: 0, motionRotate: false, motionLoop: true,
+      };
+    }
+
+    // Neuer Pfeil als eigener Gruppentyp: definiert durch Start- und Endpunkt
+    // sowie beliebig viele Zwischenpunkte (points). curved schaltet zwischen
+    // Polylinie (durch alle Punkte) und glatter Kurve (durch alle Punkte) um.
+    function makeArrow(x1, y1, x2, y2) {
+      return {
+        kind: 'arrow', id: 'g' + (++gidCounter), name: 'Pfeil',
+        x1, y1, x2, y2, points: [], curved: false, dotted: false,
+        color: '#4f8cff', width: 3, linkId: null,
+      };
+    }
+
+    // Vorschlag für einen neuen Punkt auf der Strecke a→b: Mitte, senkrecht um
+    // 25 % der Länge versetzt — so ist der neue Punkt sofort sichtbar abgesetzt.
+    function defaultControl(ax, ay, bx, by) {
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      const dx = bx - ax, dy = by - ay;
+      const len = Math.hypot(dx, dy) || 1;
+      const off = len * 0.25;
+      return { x: mx - (dy / len) * off, y: my + (dx / len) * off };
+    }
+
+    // Vollständige Punktliste eines Pfeils: Start, Zwischenpunkte, Ende.
+    function arrowPoints(g) {
+      return [{ x: g.x1, y: g.y1 }, ...(g.points || []), { x: g.x2, y: g.y2 }];
+    }
+
+    // Pfad-Daten aus einer Punktliste. Gerade/Polylinie: M … L … L …. Geschwungen:
+    // eine glatte Kurve, die durch alle Punkte läuft (Catmull-Rom -> kubische Bézier).
+    // Ausgelagert aus arrowPath(), damit dieselbe Kurvenlogik auch für den auf den
+    // Startpunkt normalisierten Bewegungspfad (siehe motionPathData) gilt.
+    function pathDataFromPoints(pts, curved) {
+      if (!curved || pts.length < 3) {
+        return 'M ' + pts.map((p) => `${fmt(p.x)} ${fmt(p.y)}`).join(' L ');
+      }
+      let d = `M ${fmt(pts[0].x)} ${fmt(pts[0].y)}`;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[i - 1] || pts[i];
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const p3 = pts[i + 2] || pts[i + 1];
+        const c1x = p1.x + (p2.x - p0.x) / 6, c1y = p1.y + (p2.y - p0.y) / 6;
+        const c2x = p2.x - (p3.x - p1.x) / 6, c2y = p2.y - (p3.y - p1.y) / 6;
+        d += ` C ${fmt(c1x)} ${fmt(c1y)} ${fmt(c2x)} ${fmt(c2y)} ${fmt(p2.x)} ${fmt(p2.y)}`;
+      }
+      return d;
+    }
+
+    // Pfad-Daten eines Pfeils in absoluten Canvas-Koordinaten (für die sichtbare Linie).
+    function arrowPath(g) {
+      return pathDataFromPoints(arrowPoints(g), g.curved);
+    }
+
+    // SVG-Markup eines Pfeils: eigener <defs>-Marker (Spitze in Pfeilfarbe) +
+    // <path>. markerUnits="strokeWidth" -> Spitze skaliert mit der Linienstärke.
+    // Gepunktete Linie: minimale Strichlänge + Lücke, durch stroke-linecap="round"
+    // wird aus jedem Mini-Strich ein runder Punkt. Lücke skaliert mit der Stärke.
+    function dashArray(g) {
+      return g.dotted ? ` stroke-dasharray="${fmt(g.width * 0.1)} ${fmt(g.width * 2.2)}"` : '';
+    }
+
+    function arrowMarkup(g) {
+      const mid = 'ah-' + g.id;
+      const c = esc(g.color);
+      return (
+        `    <defs>\n` +
+        `      <marker id="${mid}" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">\n` +
+        `        <path d="M0,0 L8,3 L0,6 Z" fill="${c}"/>\n` +
+        `      </marker>\n` +
+        `    </defs>\n` +
+        `    <path d="${arrowPath(g)}" fill="none" stroke="${c}" ` +
+        `stroke-width="${fmt(g.width)}" stroke-linecap="round"${dashArray(g)} marker-end="url(#${mid})"/>`
+      );
+    }
+
+    // transform-Attribut einer Gruppe: erst verschieben, dann um die eigene
+    // Mitte drehen und skalieren (jeweils nur, wenn nötig — hält den Quelltext
+    // sauber). Drehen und Skalieren zentrieren beide auf die eigene Mitte.
+    // Liefert die Pfeil-Gruppe, der g folgt (motionPathId), oder null — auch
+    // wenn der Pfeil zwischenzeitlich gelöscht wurde (dann: keine Bewegung).
+    function motionPathGroup(g) {
+      if (!g.motionPathId) return null;
+      return scene.groups.find((o) => o.id === g.motionPathId && o.kind === 'arrow') || null;
+    }
+
+    // Während des GIF-Frame-Exports (siehe downloadGif) gesetzt: eine
+    // Map<groupId, {x,y}> mit der absoluten Ankerposition dieses Frames, die
+    // groupTransform()/generateSvgString()/motionMarkup() statt der normalen
+    // Pfeil-Bindung verwenden sollen — so läuft der statische Schnappschuss
+    // exakt durch denselben "um die optische Mitte"-Code wie die Live-Vorschau,
+    // statt eine eigene (ungenaue) Berechnung zu duplizieren.
+    let motionFrameOverride = null;
+
+    function groupTransform(g) {
+      const cx = g.w / 2, cy = g.h / 2;
+      const s = g.scale || 1;
+      const override = motionFrameOverride && motionFrameOverride.get(g.id);
+      const mp = override ? null : motionPathGroup(g);
+      if (override || mp) {
+        // Folgt die Gruppe einem Pfeil, ist ihr Startpunkt der des Pfeils (x1/y1) —
+        // <animateMotion> unten bewegt sie von dort aus relativ weiter. So steht sie
+        // auch vor Ablauf einer Startverzögerung schon exakt am Pfad-Anfang, statt im
+        // Canvas-Nullpunkt (siehe motionMarkup).
+        // Der Inhalt wird in generateSvgString() zusätzlich verschoben, sodass der
+        // Ursprung hier dem optischen Mittelpunkt entspricht (contentBBoxCenter) —
+        // sonst würde die linke obere Ecke (statt der Mitte) dem Pfeil folgen, was
+        // die Bewegung sichtbar ungleichmäßig aussehen lässt. Drehen/Skalieren
+        // brauchen dadurch keinen expliziten Drehpunkt mehr (0,0 = Mitte).
+        const baseX = override ? override.x : mp.x1, baseY = override ? override.y : mp.y1;
+        let t = `translate(${fmt(baseX)} ${fmt(baseY)})`;
+        if (g.rot % 360 !== 0) t += ` rotate(${fmt(g.rot)})`;
+        if (s !== 1) t += ` scale(${fmt(s)})`;
+        return t;
+      }
+      let t = `translate(${fmt(g.x)} ${fmt(g.y)})`;
+      if (g.rot % 360 !== 0) t += ` rotate(${g.rot} ${fmt(cx)} ${fmt(cy)})`;
+      if (s !== 1) {
+        t += ` translate(${fmt(cx)} ${fmt(cy)}) scale(${fmt(s)}) translate(${fmt(-cx)} ${fmt(-cy)})`;
+      }
+      return t;
+    }
+
+    // <animateMotion> für eine Gruppe, die einem Pfeil folgt (sonst leerer String).
+    // path wird relativ zum Startpunkt des Pfeils angegeben (0,0 = dort, wo die
+    // Gruppe ohnehin per groupTransform steht) — animateMotion-Koordinaten gelten
+    // als Versatz zur Basisposition, nicht als absolute Canvas-Koordinaten.
+    // Nur die "d"-Pfaddaten für <animateMotion> (relativ zum Pfeilstart) —
+    // ausgelagert aus motionMarkup(), damit syncFollowers() sie ohne die
+    // dur/begin/repeat/rotate-Attribute neu berechnen kann.
+    function motionPathD(g) {
+      const mp = motionPathGroup(g);
+      if (!mp) return '';
+      const rel = arrowPoints(mp).map((p) => ({ x: p.x - mp.x1, y: p.y - mp.y1 }));
+      return pathDataFromPoints(rel, mp.curved);
+    }
+
+    function motionMarkup(g) {
+      // Während eines GIF-Frame-Schnappschusses (motionFrameOverride gesetzt) ist
+      // die Position bereits statisch fixiert — kein <animateMotion> nötig/gewollt.
+      if (motionFrameOverride && motionFrameOverride.has(g.id)) return '';
+      const mp = motionPathGroup(g);
+      if (!mp) return '';
+      const d = motionPathD(g);
+      const dur = Math.max(0.1, g.motionDuration || 1);
+      const delay = Math.max(0, g.motionDelay || 0);
+      const repeat = g.motionLoop === false ? '1' : 'indefinite';
+      const rotate = g.motionRotate ? ' rotate="auto"' : '';
+      return `\n    <animateMotion dur="${fmt(dur)}s" begin="${fmt(delay)}s" repeatCount="${repeat}" fill="freeze" path="${esc(d)}"${rotate}/>`;
+    }
+
+    // ---- SVG aus dem Modell erzeugen und anzeigen --------------------------
+
+    // Kachel-Inhalt (20×20) für ein zweifarbiges Muster.
+    // c1 = Vordergrund (Linien/Formen), c2 = Hintergrund der Kachel.
+    function patternTile(type, c1, c2) {
+      const a = esc(c1), b = esc(c2);
+      switch (type) {
+        case 'lin-h':     // horizontale Streifen
+          return `      <rect width="20" height="10" fill="${a}"/>\n` +
+                 `      <rect y="10" width="20" height="10" fill="${b}"/>`;
+        case 'lin-v':     // vertikale Streifen
+          return `      <rect width="10" height="20" fill="${a}"/>\n` +
+                 `      <rect x="10" width="10" height="20" fill="${b}"/>`;
+        case 'dots':      // Punkte
+          return `      <rect width="20" height="20" fill="${b}"/>\n` +
+                 `      <circle cx="10" cy="10" r="4" fill="${a}"/>`;
+        case 'diamonds':  // Rauten
+          return `      <rect width="20" height="20" fill="${b}"/>\n` +
+                 `      <polygon points="10,2 18,10 10,18 2,10" fill="${a}"/>`;
+        default:
+          return `      <rect width="20" height="20" fill="${b}"/>`;
+      }
+    }
+
+    // Aus scene.background den <defs>-Block und die Füllung fürs Rechteck ableiten.
+    // Rückgabe: null (transparent) oder { defs, fill }.
+    function backgroundLayer(bg) {
+      if (!bg) return null;
+      if (bg.type === 'solid') return { defs: '', fill: esc(bg.color) };
+      if (bg.type === 'pattern') {
+        const id = 'bg-pattern';
+        const defs =
+          `  <defs>\n` +
+          `    <pattern id="${id}" patternUnits="userSpaceOnUse" width="20" height="20">\n` +
+          `${patternTile(bg.pattern, bg.c1, bg.c2)}\n` +
+          `    </pattern>\n` +
+          `  </defs>`;
+        return { defs, fill: `url(#${id})` };
+      }
+      return null;
+    }
+
+    // Baut den kompletten SVG-Quelltext aus der Szene. Reihenfolge in
+    // scene.groups = Zeichenreihenfolge (spätere Gruppen liegen weiter vorne).
+    function generateSvgString() {
+      const { width, height, background, groups } = scene;
+      const parts = [];
+      // Optionaler Hintergrund (Farbe oder Muster) ganz hinten, ohne data-*-Marker.
+      const bg = backgroundLayer(background);
+      if (bg) {
+        if (bg.defs) parts.push(bg.defs);
+        parts.push(`  <rect x="0" y="0" width="${width}" height="${height}" fill="${bg.fill}"/>`);
+      }
+      for (const g of groups) {
+        if (g.kind === 'arrow') {
+          parts.push(
+            `  <g data-gid="${g.id}" data-name="${esc(g.name)}" data-arrow="1">\n` +
+            `${arrowMarkup(g)}\n` +
+            `  </g>`
+          );
+        } else {
+          // Bei Bewegung entlang eines Pfeils den Inhalt so verschieben, dass der
+          // lokale Ursprung (0,0) der OPTISCHE Mittelpunkt ist (per getBBox, nicht
+          // w/2,h/2 — siehe contentBBoxCenter) — siehe groupTransform() für die
+          // Begründung, warum das der Punkt ist, der dem Pfeil folgt.
+          const override = motionFrameOverride && motionFrameOverride.get(g.id);
+          const mp = override ? null : motionPathGroup(g);
+          let content = g.svg;
+          if (mp || override) {
+            const a = contentBBoxCenter(g.svg, g.w, g.h);
+            content = `<g transform="translate(${fmt(-a.x)} ${fmt(-a.y)})">${g.svg}</g>`;
+          }
+          parts.push(
+            `  <g data-gid="${g.id}" data-name="${esc(g.name)}" ` +
+            `transform="${groupTransform(g)}">\n` +
+            `    ${content}${motionMarkup(g)}\n` +
+            `  </g>`
+          );
+        }
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" ` +
+             `viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">\n` +
+             `${parts.join('\n')}\n</svg>`;
+    }
+
+    // Einen SVG-Text in die Vorschau rendern (sicher via DOMParser).
+    function renderSvgString(str) {
+      const doc = new DOMParser().parseFromString(str, 'image/svg+xml');
+      const svg = doc.querySelector('svg');
+      if (!svg || doc.querySelector('parsererror')) {
+        preview.innerHTML = '<div class="error">Interner Fehler beim Erzeugen des SVG.</div>';
+        return;
+      }
+      preview.innerHTML = '';
+      const imported = document.importNode(svg, true);
+      preview.appendChild(imported);
+      // Bewegungen sollen nicht automatisch starten, sondern erst per „▶ Start"-
+      // Button — pauseAnimations() direkt nach dem Einfügen hält auch verzögerte
+      // <animateMotion begin="Xs">-Starts zurück (der Countdown läuft nicht, solange
+      // pausiert ist). Jedes Neuzeichnen (auch durch Bearbeiten von Werten) setzt
+      // den Zustand also auf „gestoppt" zurück.
+      if (typeof imported.pauseAnimations === 'function') imported.pauseAnimations();
+      animPlaying = false;
+      updatePlayButton();
+    }
+
+    // ---- Bewegung: Start/Stop -------------------------------------------------
+
+    let animPlaying = false;
+
+    function updatePlayButton() {
+      const btn = $('anim-toggle');
+      if (!btn) return;
+      const has = animatedGroups().length > 0;
+      btn.disabled = !has;
+      btn.textContent = animPlaying ? '⏹ Stop' : '▶ Start';
+      btn.title = has
+        ? (animPlaying ? 'Bewegung stoppen (zurück auf Anfang)' : 'Bewegung abspielen')
+        : 'Keine Gruppe folgt aktuell einem Pfeil';
+    }
+
+    function toggleAnimation() {
+      const svg = preview.querySelector('svg');
+      if (!svg) return;
+      if (animPlaying) {
+        renderScene();   // frischer, pausierter Zustand = zurück auf Anfang
+      } else {
+        if (typeof svg.unpauseAnimations === 'function') svg.unpauseAnimations();
+        animPlaying = true;
+        updatePlayButton();
+      }
+    }
+
+    // Szene vollständig neu zeichnen: Vorschau, Quelltext-Ansicht, Liste.
+    function renderScene() {
+      const s = generateSvgString();
+      renderSvgString(s);
+      addArrowHandles();     // Zieh-Griffe (nur Vorschau) über die Pfeilpunkte
+      input.value = s;
+      lastValidSvg = s;
+      buildGroupsList();
+      saveScene();
+    }
+
+    // ---- Gruppen verwalten -------------------------------------------------
+
+    // Element aus der Palette als neue Gruppe hinzufügen (leicht versetzt,
+    // damit sich Gruppen nicht exakt überlagern).
+    function addGroup(item) {
+      const inner = extractSvg(item.svg);
+      if (!inner) { alert('Element konnte nicht gelesen werden: ' + item.name); return; }
+      const n = scene.groups.length;
+      const x = 20 + (n * 26) % Math.max(40, scene.width - 120);
+      const y = 20 + (n * 22) % Math.max(40, scene.height - 100);
+      scene.groups.push(makeGroup(item.name, inner, x, y));
+      renderScene();
+      switchTab('groups');   // sicherstellen, dass die neue Gruppe sichtbar ist
+      document.body.classList.remove('palette-open');   // Menü (mobil) schließen
+    }
+
+    // Neuen Pfeil mittig in die Szene legen (waagerecht, leicht versetzt).
+    function addArrow() {
+      const w = scene.width, h = scene.height;
+      const n = scene.groups.length;
+      const off = (n * 18) % Math.max(20, h - 40);
+      const y = Math.round(h * 0.35) + off;
+      scene.groups.push(makeArrow(
+        Math.round(w * 0.2), y,
+        Math.round(w * 0.7), y
+      ));
+      renderScene();
+      switchTab('groups');
+    }
+
+    function deleteGroup(i) {
+      if (i < 0 || i >= scene.groups.length) return;
+      scene.groups.splice(i, 1);
+      renderScene();
+    }
+
+    // Gruppe in der Liste/Zeichenreihenfolge verschieben (dir: -1 hoch, +1 runter).
+    // Weiter unten in der Liste = später gezeichnet = weiter vorne im Bild.
+    function reorderGroup(i, dir) {
+      const j = i + dir;
+      if (i < 0 || i >= scene.groups.length || j < 0 || j >= scene.groups.length) return;
+      const arr = scene.groups;
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+      renderScene();
+    }
+
+    // Gruppe (Element oder Pfeil) duplizieren und direkt danach einfügen —
+    // die Kopie bekommt eine neue id und wird leicht versetzt, damit sie nicht
+    // exakt auf dem Original liegt. linkId wird NICHT übernommen (die Kopie
+    // würde sonst ungefragt einer bestehenden Verknüpfung beitreten); bei
+    // Pfeilen müssen die Zwischenpunkte (points) einzeln kopiert werden, sonst
+    // teilen sich Original und Kopie dieselben {x,y}-Objekte (siehe moveArrow).
+    function duplicateGroup(i) {
+      const g = scene.groups[i];
+      if (!g) return;
+      const clone = { ...g, id: 'g' + (++gidCounter), linkId: null };
+      const off = 20;
+      if (g.kind === 'arrow') {
+        clone.points = g.points.map((p) => ({ x: p.x + off, y: p.y + off }));
+        clone.x1 = g.x1 + off; clone.y1 = g.y1 + off;
+        clone.x2 = g.x2 + off; clone.y2 = g.y2 + off;
+      } else {
+        clone.x = g.x + off; clone.y = g.y + off;
+      }
+      scene.groups.splice(i + 1, 0, clone);
+      renderScene();
+    }
+
+    // Nur das transform einer Gruppe in der Vorschau aktualisieren und den
+    // Quelltext synchron halten — ohne die ganze Liste neu zu bauen (damit man
+    // mehrfach klicken/tippen kann, ohne den Fokus zu verlieren).
+    function syncGroup(g) {
+      const node = preview.querySelector('svg > g[data-gid="' + g.id + '"]');
+      if (node) node.setAttribute('transform', groupTransform(g));
+      const s = generateSvgString();
+      input.value = s;
+      lastValidSvg = s;
+      saveScene();
+    }
+
+    // ---- Verknüpfung (mehrere Gruppen gemeinsam verschieben) ---------------
+    // Verknüpfte Gruppen (gleiche linkId) bewegen sich beim Verschieben einer
+    // von ihnen automatisch mit — Rotation/Skalierung bleiben pro Gruppe eigen.
+
+    // Anzahl Gruppen mit gegebener linkId (0/1 = verwaist, keine echte Gruppe mehr).
+    function countLinkMembers(linkId) {
+      if (!linkId) return 0;
+      return scene.groups.filter((g) => g.linkId === linkId).length;
+    }
+
+    // Verknüpfung auflösen, wenn nur noch 0-1 Mitglieder übrig sind.
+    function dissolveIfSingleton(linkId) {
+      if (!linkId || countLinkMembers(linkId) >= 2) return;
+      scene.groups.forEach((g) => { if (g.linkId === linkId) g.linkId = null; });
+    }
+
+    // Konsistente Farbe je linkId (nur fürs Badge in der Liste).
+    function linkColor(linkId) {
+      let h = 0;
+      for (const ch of linkId) h = (h * 31 + ch.charCodeAt(0)) % 360;
+      return 'hsl(' + h + ' 70% 50%)';
+    }
+
+    // Aktuell zum Verknüpfen ausgewählte Gruppen zu einer neuen gemeinsamen
+    // Verknüpfung zusammenfassen (mind. 2 nötig). Bisherige Verknüpfungen der
+    // Auswahl werden ersetzt; werden dadurch verwaist, lösen sie sich auf.
+    function linkSelected() {
+      if (linkSelection.size < 2) return;
+      const newId = 'link' + (++linkCounter);
+      const oldIds = new Set();
+      scene.groups.forEach((g) => {
+        if (!linkSelection.has(g.id)) return;
+        if (g.linkId) oldIds.add(g.linkId);
+        g.linkId = newId;
+      });
+      linkSelection.clear();
+      oldIds.forEach(dissolveIfSingleton);
+      renderScene();
+    }
+
+    // Eine einzelne Gruppe aus ihrer Verknüpfung lösen.
+    function unlinkGroup(i) {
+      const g = scene.groups[i];
+      if (!g || !g.linkId) return;
+      const oldId = g.linkId;
+      g.linkId = null;
+      dissolveIfSingleton(oldId);
+      renderScene();
+    }
+
+    // Gruppe für die nächste Verknüpfung markieren/demarkieren + Button-Status.
+    function toggleLinkSelect(id, checked) {
+      if (checked) linkSelection.add(id); else linkSelection.delete(id);
+      updateLinkBarState();
+    }
+    function updateLinkBarState() {
+      const btn = $('link-btn');
+      if (btn) btn.disabled = linkSelection.size < 2;
+    }
+
+    // Sichtbare Zahlenfelder einer Zeile nach externer Änderung auffrischen
+    // (z. B. wenn eine verknüpfte Partner-Gruppe woanders bewegt wurde).
+    function refreshRowInputs(g) {
+      const row = document.querySelector('.layer[data-gid="' + g.id + '"]');
+      if (!row) return;
+      row.querySelectorAll('input[data-key]').forEach((inp) => {
+        inp.value = fmt(g[inp.dataset.key]);
+      });
+      row.querySelectorAll('input[data-pt]').forEach((inp) => {
+        const p = g.points[+inp.dataset.pt];
+        if (p) inp.value = fmt(p[inp.dataset.axis]);
+      });
+      row.querySelectorAll('input[data-axis]:not([data-pt])').forEach((inp) => {
+        inp.value = fmt(g[inp.dataset.axis]);
+      });
+    }
+
+    // Alle mit g über linkId verbundenen Gruppen (außer g selbst) um dx/dy
+    // mitverschieben, Vorschau und sichtbare Zeilen-Inputs auffrischen.
+    function moveLinkedPartners(g, dx, dy) {
+      if (!g.linkId || (!dx && !dy)) return;
+      for (const other of scene.groups) {
+        if (other === g || other.linkId !== g.linkId) continue;
+        if (other.kind === 'arrow') {
+          other.x1 += dx; other.y1 += dy; other.x2 += dx; other.y2 += dy;
+          (other.points || []).forEach((p) => { p.x += dx; p.y += dy; });
+          syncArrow(other);
+        } else {
+          other.x += dx; other.y += dy;
+          syncGroup(other);
+        }
+        refreshRowInputs(other);
+      }
+    }
+
+    // Gruppe i um dx/dy verschieben (+y = nach unten, SVG-Koordinaten).
+    function moveGroup(i, dx, dy) {
+      const g = scene.groups[i];
+      if (!g) return;
+      g.x += dx;
+      g.y += dy;
+      syncGroup(g);
+      moveLinkedPartners(g, dx, dy);
+    }
+
+    // Wie syncGroup, aber für Pfeile: nur Pfad-Daten, Farbe und Stärke der
+    // Vorschau aktualisieren, ohne die ganze Liste neu zu bauen (Fokus bleibt).
+    function syncArrow(g) {
+      const node = preview.querySelector('svg > g[data-gid="' + g.id + '"]');
+      if (node) {
+        const path = node.querySelector('path[marker-end]');
+        if (path) {
+          path.setAttribute('d', arrowPath(g));
+          path.setAttribute('stroke', g.color);
+          path.setAttribute('stroke-width', fmt(g.width));
+          if (g.dotted) path.setAttribute('stroke-dasharray', `${fmt(g.width * 0.1)} ${fmt(g.width * 2.2)}`);
+          else path.removeAttribute('stroke-dasharray');
+        }
+        const tip = node.querySelector('marker path');
+        if (tip) tip.setAttribute('fill', g.color);
+      }
+      syncFollowers(g);
+      const s = generateSvgString();
+      input.value = s;
+      lastValidSvg = s;
+      saveScene();
+    }
+
+    // Gruppen, die per „Pfad folgen" an diesen Pfeil gebunden sind, in der
+    // Live-Vorschau nachziehen (Position + Bewegungspfad) — syncArrow() oben
+    // patcht sonst nur den Pfeil selbst, ohne die von seinen Koordinaten
+    // abhängigen Gruppen zu berühren, die dadurch bis zum nächsten vollen
+    // renderScene() an der alten Position "hängen bleiben".
+    function syncFollowers(arrowG) {
+      const followers = scene.groups.filter((o) => o.kind === 'element' && o.motionPathId === arrowG.id);
+      for (const fg of followers) {
+        const node = preview.querySelector('svg > g[data-gid="' + fg.id + '"]');
+        if (!node) continue;
+        node.setAttribute('transform', groupTransform(fg));
+        const anim = node.querySelector('animateMotion');
+        if (anim) anim.setAttribute('path', motionPathD(fg));
+      }
+    }
+
+    // Pfeil i komplett verschieben (Start, Ende und alle Zwischenpunkte) — D-Pad.
+    function moveArrow(i, dx, dy) {
+      const g = scene.groups[i];
+      if (!g || g.kind !== 'arrow') return;
+      g.x1 += dx; g.y1 += dy; g.x2 += dx; g.y2 += dy;
+      (g.points || []).forEach((p) => { p.x += dx; p.y += dy; });
+      syncArrow(g);
+      moveLinkedPartners(g, dx, dy);
+    }
+
+    // Einen Endpunkt-Wert setzen (key: 'x1' | 'y1' | 'x2' | 'y2').
+    function setArrowPoint(i, key, value) {
+      const g = scene.groups[i];
+      if (!g || g.kind !== 'arrow' || Number.isNaN(value)) return;
+      g[key] = value;
+      syncArrow(g);
+    }
+
+    // Einen Zwischenpunkt (points[idx]) auf einer Achse ('x'|'y') setzen.
+    function setArrowWaypoint(i, idx, axis, value) {
+      const g = scene.groups[i];
+      if (!g || g.kind !== 'arrow' || !g.points[idx] || Number.isNaN(value)) return;
+      g.points[idx][axis] = value;
+      syncArrow(g);
+    }
+
+    // Zwischenpunkt anhängen (abgesetzt zwischen letztem Punkt bzw. Start und
+    // Ende) und die Zeile neu bauen, damit die neuen Eingabefelder erscheinen.
+    function addArrowPoint(i) {
+      const g = scene.groups[i];
+      if (!g || g.kind !== 'arrow') return;
+      if (!g.points) g.points = [];
+      const prev = g.points.length ? g.points[g.points.length - 1] : { x: g.x1, y: g.y1 };
+      g.points.push(defaultControl(prev.x, prev.y, g.x2, g.y2));
+      renderScene();
+    }
+
+    // Zwischenpunkt idx entfernen und die Zeile neu bauen.
+    function removeArrowPoint(i, idx) {
+      const g = scene.groups[i];
+      if (!g || g.kind !== 'arrow' || !g.points) return;
+      g.points.splice(idx, 1);
+      renderScene();
+    }
+
+    // Gruppe i auf eine absolute Achse setzen ('x' oder 'y') — für die Inputfelder.
+    function setGroupPos(i, axis, value) {
+      const g = scene.groups[i];
+      if (!g || Number.isNaN(value)) return;
+      const delta = value - g[axis];
+      g[axis] = value;
+      syncGroup(g);
+      moveLinkedPartners(g, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0);
+    }
+
+    // Gruppe i auf einen absoluten Skalierungsfaktor setzen (>0, um die Mitte).
+    function setGroupScale(i, value) {
+      const g = scene.groups[i];
+      if (!g || Number.isNaN(value) || value <= 0) return;
+      g.scale = value;
+      syncGroup(g);
+    }
+
+    // Gruppe i um delta Grad drehen (45er-Schritte, um die eigene Mitte).
+    function rotateGroup(i, delta) {
+      const g = scene.groups[i];
+      if (!g) return;
+      g.rot = ((g.rot + delta) % 360 + 360) % 360;
+      syncGroup(g);
+    }
+
+    // Gruppe i auf einen absoluten Rotationswinkel setzen (beliebiger Wert,
+    // nicht nur 45°-Schritte — fürs direkte Eingabefeld).
+    function setGroupRotation(i, value) {
+      const g = scene.groups[i];
+      if (!g || Number.isNaN(value)) return;
+      g.rot = ((value % 360) + 360) % 360;
+      syncGroup(g);
+    }
+
+    // Textinhalt einer Gruppe (erstes <text>) lesen bzw. ändern.
+    function groupText(g) {
+      const doc = new DOMParser().parseFromString(g.svg, 'image/svg+xml');
+      const t = doc.querySelector('text');
+      return t ? t.textContent : '';
+    }
+    function setGroupText(i, text) {
+      const g = scene.groups[i];
+      if (!g) return;
+      const doc = new DOMParser().parseFromString(g.svg, 'image/svg+xml');
+      const t = doc.querySelector('text');
+      if (!t) return;
+      t.textContent = text;
+      g.svg = new XMLSerializer().serializeToString(doc.querySelector('svg'));
+      renderScene();   // Inhalt geändert -> Gruppe komplett neu zeichnen
+    }
+
+    // Gruppe in der Vorschau hervorheben (beim Überfahren der Listenzeile).
+    function highlightGroup(id, on) {
+      const node = preview.querySelector('svg > g[data-gid="' + id + '"]');
+      if (node) node.classList.toggle('svg-hl', on);
+    }
+
+    // ---- Ziehen (Gruppen + Pfeilpunkte) ------------------------------------
+    // Bildschirm-Koordinaten -> Canvas-Koordinaten der Vorschau (rechnet die
+    // CSS-Skalierung und die viewBox über die CTM des SVG korrekt heraus).
+    function clientToCanvas(svg, clientX, clientY) {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX; pt.y = clientY;
+      const m = svg.getScreenCTM();
+      if (!m) return { x: 0, y: 0 };
+      const p = pt.matrixTransform(m.inverse());
+      return { x: p.x, y: p.y };
+    }
+
+    // Koordinaten eines Pfeilpunkts lesen/setzen. pt: 'start' | 'end' | Index.
+    function arrowPtCoord(g, pt) {
+      if (pt === 'start') return { x: g.x1, y: g.y1 };
+      if (pt === 'end') return { x: g.x2, y: g.y2 };
+      const p = g.points[+pt];
+      return { x: p.x, y: p.y };
+    }
+    function setArrowPtCoord(g, pt, x, y) {
+      if (pt === 'start') { g.x1 = x; g.y1 = y; }
+      else if (pt === 'end') { g.x2 = x; g.y2 = y; }
+      else { const p = g.points[+pt]; if (p) { p.x = x; p.y = y; } }
+    }
+
+    // Zieh-Griffe über alle Pfeilpunkte legen (nur Vorschau, per data-overlay
+    // vom Export ausgenommen). Start = grün, Ende = rot, Zwischenpunkte = weiß.
+    // Jeder Griff hat eine große, unsichtbare Trefferfläche (gut für Touch).
+    function addArrowHandles() {
+      const svg = preview.querySelector('svg');
+      if (!svg) return;
+      const arrows = scene.groups.filter((g) => g.kind === 'arrow');
+      if (!arrows.length) return;
+      const NS = 'http://www.w3.org/2000/svg';
+      const layer = document.createElementNS(NS, 'g');
+      layer.setAttribute('data-overlay', 'handles');
+      for (const g of arrows) {
+        const pts = [['start', g.x1, g.y1]];
+        (g.points || []).forEach((p, idx) => pts.push([String(idx), p.x, p.y]));
+        pts.push(['end', g.x2, g.y2]);
+        for (const [pt, x, y] of pts) {
+          const hit = document.createElementNS(NS, 'circle');
+          hit.setAttribute('cx', fmt(x)); hit.setAttribute('cy', fmt(y));
+          hit.setAttribute('r', '12'); hit.setAttribute('fill', 'transparent');
+          hit.setAttribute('class', 'drag-handle');
+          hit.setAttribute('data-overlay', 'hit');
+          hit.setAttribute('data-handle', ''); hit.setAttribute('data-gid', g.id);
+          hit.setAttribute('data-pt', pt);
+          const dot = document.createElementNS(NS, 'circle');
+          dot.setAttribute('cx', fmt(x)); dot.setAttribute('cy', fmt(y));
+          dot.setAttribute('r', '4');
+          dot.setAttribute('fill', pt === 'start' ? '#3ddc84' : (pt === 'end' ? '#ff5c5c' : '#ffffff'));
+          dot.setAttribute('stroke', '#0f1115'); dot.setAttribute('stroke-width', '1');
+          dot.setAttribute('pointer-events', 'none'); dot.setAttribute('data-overlay', 'dot');
+          layer.append(hit, dot);
+        }
+      }
+      svg.appendChild(layer);
+    }
+
+    // Touch: das Objekt schwebt beim Ziehen diese Screen-Pixel ÜBER dem Finger,
+    // damit die Zielstelle nicht verdeckt wird. Maus: 0 (Cursor ist präzise).
+    const TOUCH_LIFT_PX = 34;
+    let drag = null;
+
+    function dragStart(e) {
+      const svg = preview.querySelector('svg');
+      if (!svg || (e.button != null && e.button > 0)) return;
+      const handle = e.target.closest && e.target.closest('[data-handle]');
+      const gEl = e.target.closest && e.target.closest('g[data-gid]');
+      let d = null;
+      if (handle) {
+        const g = scene.groups.find((x) => x.id === handle.getAttribute('data-gid'));
+        if (g) d = { kind: 'arrowpt', g, pt: handle.getAttribute('data-pt'), handleEl: handle };
+      } else if (gEl) {
+        const g = scene.groups.find((x) => x.id === gEl.getAttribute('data-gid'));
+        if (g && g.kind !== 'arrow') d = { kind: 'group', g };
+      }
+      if (!d) return;
+
+      const m = svg.getScreenCTM();
+      const liftCanvas = (e.pointerType === 'touch' ? TOUCH_LIFT_PX : 0) / ((m && m.d) || 1);
+      const p = clientToCanvas(svg, e.clientX, e.clientY);
+      const anchor = d.kind === 'group' ? { x: d.g.x, y: d.g.y } : arrowPtCoord(d.g, d.pt);
+      drag = { ...d, svg, grabDx: anchor.x - p.x, grabDy: anchor.y - p.y, liftCanvas };
+      suppressSave = true;
+      document.body.classList.add('dragging');
+      window.addEventListener('pointermove', dragMove);
+      window.addEventListener('pointerup', dragEnd);
+      window.addEventListener('pointercancel', dragEnd);
+      e.preventDefault();
+    }
+
+    function dragMove(e) {
+      if (!drag) return;
+      const p = clientToCanvas(drag.svg, e.clientX, e.clientY);
+      const x = Math.round(p.x + drag.grabDx);
+      const y = Math.round(p.y + drag.grabDy - drag.liftCanvas);
+      if (drag.kind === 'group') {
+        const dx = x - drag.g.x, dy = y - drag.g.y;
+        drag.g.x = x; drag.g.y = y;
+        syncGroup(drag.g);
+        moveLinkedPartners(drag.g, dx, dy);
+      } else {
+        setArrowPtCoord(drag.g, drag.pt, x, y);
+        drag.handleEl.setAttribute('cx', x); drag.handleEl.setAttribute('cy', y);
+        const dot = drag.handleEl.nextElementSibling;
+        if (dot && dot.getAttribute('data-overlay') === 'dot') {
+          dot.setAttribute('cx', x); dot.setAttribute('cy', y);
+        }
+        syncArrow(drag.g);
+      }
+      e.preventDefault();
+    }
+
+    function dragEnd() {
+      window.removeEventListener('pointermove', dragMove);
+      window.removeEventListener('pointerup', dragEnd);
+      window.removeEventListener('pointercancel', dragEnd);
+      document.body.classList.remove('dragging');
+      drag = null;
+      suppressSave = false;
+      renderScene();   // Eingabefelder/Griffe auffrischen + speichern
+    }
+
+    // Eine Listenzeile für einen Pfeil: Start-/Endpunkt, beliebig viele
+    // Zwischenpunkte, „geschwungen"-Häkchen, Farbe + Stärke, dazu
+    // Reihenfolge/D-Pad/Löschen.
+    function buildArrowRow(g, i, row, step) {
+      if (!g.points) g.points = [];
+      const info = document.createElement('div');
+      info.className = 'layer-info';
+
+      const title = document.createElement('div');
+      title.className = 'layer-title';
+      // Die id steht hier in derselben Form wie in der „Pfad folgen"-Auswahl
+      // (siehe buildMotionControls) — bei mehreren Pfeilen in der Szene lässt
+      // sich so nachvollziehen, welche Zeile welchem Dropdown-Eintrag entspricht.
+      title.innerHTML = `<span class="layer-idx">${i + 1}</span><span class="layer-tag">Pfeil</span><span class="layer-id">(${esc(g.id)})</span>`;
+      title.appendChild(buildLinkControls(g, i));
+
+      // Endpunkt-Eingabefeld (key: 'x1' | 'y1' | 'x2' | 'y2').
+      const mkEnd = (label, key) => {
+        const wrap = document.createElement('label');
+        wrap.textContent = label + ' ';
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.step = '1';
+        inp.value = fmt(g[key]);
+        inp.dataset.key = key;
+        inp.addEventListener('input', () => setArrowPoint(i, key, parseFloat(inp.value)));
+        wrap.appendChild(inp);
+        return wrap;
+      };
+
+      // Zeile 1: Start- und Endpunkt.
+      const ends = document.createElement('div');
+      ends.className = 'layer-coords';
+      ends.append(mkEnd('X1', 'x1'), mkEnd('Y1', 'y1'), mkEnd('X2', 'x2'), mkEnd('Y2', 'y2'));
+
+      // Zeile 2: geschwungen (Polylinie ↔ glatte Kurve) + „＋ Punkt".
+      const opts = document.createElement('div');
+      opts.className = 'layer-coords';
+      const curveLbl = document.createElement('label');
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = g.curved;
+      curveLbl.append(chk, document.createTextNode(' geschwungen'));
+      chk.addEventListener('change', () => { g.curved = chk.checked; syncArrow(g); });
+      const dotLbl = document.createElement('label');
+      const dotChk = document.createElement('input');
+      dotChk.type = 'checkbox';
+      dotChk.checked = g.dotted;
+      dotLbl.append(dotChk, document.createTextNode(' gepunktet'));
+      dotChk.addEventListener('change', () => { g.dotted = dotChk.checked; syncArrow(g); });
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'wp-add';
+      addBtn.textContent = '＋ Punkt';
+      addBtn.title = 'Zwischenpunkt hinzufügen';
+      addBtn.addEventListener('click', () => addArrowPoint(i));
+      opts.append(curveLbl, dotLbl, addBtn);
+
+      // Zeilen 3…: Zwischenpunkte P1…Pn mit X/Y-Feldern und Entfernen-Button.
+      const wps = document.createElement('div');
+      wps.className = 'arrow-waypoints';
+      g.points.forEach((p, idx) => {
+        const line = document.createElement('div');
+        line.className = 'layer-coords';
+        const tag = document.createElement('span');
+        tag.className = 'wp-tag';
+        tag.textContent = 'P' + (idx + 1);
+        const mkWp = (label, axis) => {
+          const wrap = document.createElement('label');
+          wrap.textContent = label + ' ';
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.step = '1';
+          inp.value = fmt(p[axis]);
+          inp.dataset.pt = idx;
+          inp.dataset.axis = axis;
+          inp.addEventListener('input', () => setArrowWaypoint(i, idx, axis, parseFloat(inp.value)));
+          wrap.appendChild(inp);
+          return wrap;
+        };
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'wp-del';
+        rm.textContent = '✕';
+        rm.title = 'Zwischenpunkt entfernen';
+        rm.addEventListener('click', () => removeArrowPoint(i, idx));
+        line.append(tag, mkWp('X', 'x'), mkWp('Y', 'y'), rm);
+        wps.appendChild(line);
+      });
+
+      // Farbe + Linienstärke.
+      const style = document.createElement('div');
+      style.className = 'layer-coords';
+      const colWrap = document.createElement('label');
+      colWrap.textContent = 'Farbe ';
+      const col = document.createElement('input');
+      col.type = 'color';
+      col.value = g.color;
+      col.addEventListener('input', () => { g.color = col.value; syncArrow(g); });
+      colWrap.appendChild(col);
+      const wWrap = document.createElement('label');
+      wWrap.textContent = 'Stärke ';
+      const wInp = document.createElement('input');
+      wInp.type = 'number';
+      wInp.min = '0.5';
+      wInp.step = '0.5';
+      wInp.value = fmt(g.width);
+      wInp.addEventListener('input', () => {
+        const v = parseFloat(wInp.value);
+        if (!Number.isNaN(v) && v > 0) { g.width = v; syncArrow(g); }
+      });
+      wWrap.appendChild(wInp);
+      style.append(colWrap, wWrap);
+
+      info.append(title, ends, opts, wps, style);
+
+      // Aktionen: Reihenfolge, D-Pad (ganzen Pfeil verschieben), Löschen.
+      const actions = document.createElement('div');
+      actions.className = 'layer-actions';
+
+      const reorder = document.createElement('div');
+      reorder.className = 'reorder';
+      const mkReorder = (label, dir, t, disabled) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = label; b.title = t; b.disabled = disabled;
+        b.addEventListener('click', () => reorderGroup(i, dir));
+        return b;
+      };
+      reorder.append(
+        mkReorder('▲', -1, 'Nach oben (weiter nach hinten)', i === 0),
+        mkReorder('▼', 1, 'Nach unten (weiter nach vorne)', i === scene.groups.length - 1)
+      );
+
+      const dpad = document.createElement('div');
+      dpad.className = 'dpad';
+      const mk = (cls, label, dx, dy) => {
+        const b = document.createElement('button');
+        b.className = cls; b.type = 'button'; b.textContent = label;
+        b.title = 'Pfeil verschieben';
+        b.addEventListener('click', () => {
+          const s = step();
+          moveArrow(i, dx * s, dy * s);
+          // Alle Punkt-Inputfelder dieser Zeile mitführen (Endpunkte + Zwischen).
+          info.querySelectorAll('input[data-key]').forEach((inp) => {
+            inp.value = fmt(g[inp.dataset.key]);
+          });
+          info.querySelectorAll('input[data-pt]').forEach((inp) => {
+            inp.value = fmt(g.points[+inp.dataset.pt][inp.dataset.axis]);
+          });
+        });
+        return b;
+      };
+      dpad.append(mk('up', '↑', 0, -1), mk('left', '←', -1, 0), mk('right', '→', 1, 0), mk('down', '↓', 0, 1));
+
+      const dup = document.createElement('button');
+      dup.className = 'del-btn';
+      dup.type = 'button';
+      dup.textContent = '⧉';
+      dup.title = 'Pfeil duplizieren';
+      dup.addEventListener('click', () => duplicateGroup(i));
+
+      const del = document.createElement('button');
+      del.className = 'del-btn';
+      del.type = 'button';
+      del.textContent = '✕';
+      del.title = 'Pfeil entfernen';
+      del.addEventListener('click', () => deleteGroup(i));
+
+      actions.append(reorder, dpad, dup, del);
+      row.append(info, actions);
+      return row;
+    }
+
+    // Liste der Gruppen aufbauen (je Gruppe: D-Pad zum Verschieben + Löschen).
+    // Kleine Steuerelemente für die Verknüpfung: Checkbox zum Auswählen + (falls
+    // bereits verknüpft) farbiges Badge, das die Verknüpfung per Klick löst.
+    function buildLinkControls(g, i) {
+      const frag = document.createDocumentFragment();
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'link-select';
+      chk.title = 'Für Verknüpfung auswählen (gemeinsames Verschieben)';
+      chk.checked = linkSelection.has(g.id);
+      chk.addEventListener('change', () => toggleLinkSelect(g.id, chk.checked));
+      frag.appendChild(chk);
+      if (g.linkId) {
+        const badge = document.createElement('button');
+        badge.type = 'button';
+        badge.className = 'link-badge';
+        badge.textContent = '🔗';
+        badge.style.background = linkColor(g.linkId);
+        badge.title = 'Verknüpft — klicken zum Lösen';
+        badge.addEventListener('click', () => unlinkGroup(i));
+        frag.appendChild(badge);
+      }
+      return frag;
+    }
+
+    // Alle Pfeile der aktuellen Szene (für die „Pfad folgen"-Auswahl).
+    function arrowsInScene() {
+      return scene.groups.filter((o) => o.kind === 'arrow');
+    }
+
+    // Steuerung „Pfad folgen" für eine Element-Gruppe: Auswahl eines Pfeils als
+    // Bewegungspfad, bei Auswahl zusätzlich Dauer/Start/Drehen/Wiederholen.
+    // Strukturelle Änderungen (welcher Pfad, Drehen, Wiederholen) bauen die ganze
+    // Szene neu auf (renderScene), da sich das <animateMotion>-Markup ändert.
+    function buildMotionControls(g, i) {
+      const wrap = document.createElement('div');
+      wrap.className = 'layer-motion';
+
+      const pathLbl = document.createElement('label');
+      pathLbl.textContent = 'Pfad folgen ';
+      const select = document.createElement('select');
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = 'Kein Pfad';
+      select.appendChild(noneOpt);
+      arrowsInScene().forEach((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name + ' (' + a.id + ')';
+        if (g.motionPathId === a.id) opt.selected = true;
+        select.appendChild(opt);
+      });
+      select.addEventListener('change', () => {
+        g.motionPathId = select.value || null;
+        renderScene();
+      });
+      pathLbl.appendChild(select);
+      wrap.appendChild(pathLbl);
+
+      if (g.motionPathId) {
+        const mkNum = (label, key, step, min) => {
+          const l = document.createElement('label');
+          l.textContent = label + ' ';
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.step = step;
+          if (min != null) inp.min = min;
+          inp.value = fmt(g[key]);
+          inp.addEventListener('input', () => {
+            const v = parseFloat(inp.value);
+            if (!Number.isNaN(v) && v >= (min ?? -Infinity)) { g[key] = v; renderScene(); }
+          });
+          l.appendChild(inp);
+          return l;
+        };
+        wrap.append(
+          mkNum('Dauer (s)', 'motionDuration', '0.1', 0.1),
+          mkNum('Start (s)', 'motionDelay', '0.1', 0)
+        );
+
+        const rotLbl = document.createElement('label');
+        const rotChk = document.createElement('input');
+        rotChk.type = 'checkbox';
+        rotChk.checked = g.motionRotate;
+        rotChk.addEventListener('change', () => { g.motionRotate = rotChk.checked; renderScene(); });
+        rotLbl.append(rotChk, document.createTextNode(' drehen'));
+        wrap.appendChild(rotLbl);
+
+        const loopLbl = document.createElement('label');
+        const loopChk = document.createElement('input');
+        loopChk.type = 'checkbox';
+        loopChk.checked = g.motionLoop !== false;
+        loopChk.addEventListener('change', () => { g.motionLoop = loopChk.checked; renderScene(); });
+        loopLbl.append(loopChk, document.createTextNode(' wiederholen'));
+        wrap.appendChild(loopLbl);
+      }
+
+      return wrap;
+    }
+
+    function buildGroupsList() {
+      const listEl = $('groups-list');
+      listEl.innerHTML = '';
+      if (!scene.groups.length) {
+        listEl.innerHTML =
+          '<div class="layers-empty">Noch keine Gruppen. Links ein Element anklicken, um es der Szene hinzuzufügen.</div>';
+        return;
+      }
+      const step = () => parseFloat($('step').value) || 1;
+
+      scene.groups.forEach((g, i) => {
+        const row = document.createElement('div');
+        row.className = 'layer';
+        row.dataset.gid = g.id;
+        row.addEventListener('mouseenter', () => highlightGroup(g.id, true));
+        row.addEventListener('mouseleave', () => highlightGroup(g.id, false));
+
+        // Pfeile bekommen eine eigene Zeile (Punkte statt Position/Drehung).
+        if (g.kind === 'arrow') {
+          listEl.appendChild(buildArrowRow(g, i, row, step));
+          return;
+        }
+
+        // Beschriftung: Index + Name, darunter X/Y-Inputfelder + Winkel.
+        const info = document.createElement('div');
+        info.className = 'layer-info';
+        const title = document.createElement('div');
+        title.className = 'layer-title';
+        title.innerHTML = `<span class="layer-idx">${i + 1}</span><span class="layer-tag"></span>`;
+        title.querySelector('.layer-tag').textContent = g.name;
+        title.appendChild(buildLinkControls(g, i));
+
+        // Positions-Inputfelder (absolute Koordinaten, direkt editierbar).
+        const coords = document.createElement('div');
+        coords.className = 'layer-coords';
+        const mkPos = (axis) => {
+          const wrap = document.createElement('label');
+          wrap.textContent = axis.toUpperCase() + ' ';
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.step = '1';
+          inp.value = fmt(g[axis]);
+          inp.dataset.axis = axis;
+          inp.addEventListener('input', () => setGroupPos(i, axis, parseFloat(inp.value)));
+          wrap.appendChild(inp);
+          return { wrap, inp };
+        };
+        const posX = mkPos('x');
+        const posY = mkPos('y');
+        // Folgt die Gruppe einem Pfeil, kommt die Position aus dem Pfad (siehe
+        // groupTransform) — die X/Y-Felder wären irreführend, daher gesperrt.
+        if (g.motionPathId) {
+          posX.inp.disabled = true;
+          posY.inp.disabled = true;
+          const mpForPos = motionPathGroup(g);
+          if (mpForPos) { posX.inp.value = fmt(mpForPos.x1); posY.inp.value = fmt(mpForPos.y1); }
+          posX.wrap.title = posY.wrap.title = 'Position folgt dem gewählten Pfeil';
+        }
+        // Rotation: absoluter Winkel in Grad, direkt eintippbar (beliebiger Wert,
+        // nicht nur 45°-Schritte) — hält sich mit den ↺/↻-Buttons synchron.
+        const rotWrap = document.createElement('label');
+        rotWrap.textContent = '∠ ';
+        rotWrap.title = 'Rotation in Grad (beliebiger Wert)';
+        const rotInp = document.createElement('input');
+        rotInp.type = 'number';
+        rotInp.step = '1';
+        rotInp.value = fmt(g.rot);
+        rotInp.addEventListener('input', () => setGroupRotation(i, parseFloat(rotInp.value)));
+        rotWrap.appendChild(rotInp);
+
+        // Skalierung: absoluter Faktor (1 = Originalgröße), um die eigene Mitte.
+        const scaleWrap = document.createElement('label');
+        scaleWrap.textContent = '⤢ ';
+        scaleWrap.title = 'Größe skalieren (Faktor, 1 = Original)';
+        const scaleInp = document.createElement('input');
+        scaleInp.type = 'number';
+        scaleInp.step = '0.1';
+        scaleInp.min = '0.1';
+        scaleInp.value = fmt(g.scale ?? 1);
+        scaleInp.addEventListener('input', () => setGroupScale(i, parseFloat(scaleInp.value)));
+        scaleWrap.appendChild(scaleInp);
+
+        coords.append(posX.wrap, posY.wrap, rotWrap, scaleWrap);
+        info.append(title, coords, buildMotionControls(g, i));
+
+        // Aktionen: Reihenfolge + D-Pad (verschieben) + Löschen.
+        const actions = document.createElement('div');
+        actions.className = 'layer-actions';
+
+        // Reihenfolge (Zeichenreihenfolge / Stapelung).
+        const reorder = document.createElement('div');
+        reorder.className = 'reorder';
+        const mkReorder = (label, dir, title, disabled) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = label;
+          b.title = title;
+          b.disabled = disabled;
+          b.addEventListener('click', () => reorderGroup(i, dir));
+          return b;
+        };
+        reorder.append(
+          mkReorder('▲', -1, 'Nach oben (weiter nach hinten)', i === 0),
+          mkReorder('▼', 1, 'Nach unten (weiter nach vorne)', i === scene.groups.length - 1)
+        );
+
+        const dpad = document.createElement('div');
+        dpad.className = 'dpad';
+        const mk = (cls, label, dx, dy) => {
+          const b = document.createElement('button');
+          b.className = cls;
+          b.type = 'button';
+          b.textContent = label;
+          b.title = g.motionPathId ? 'Position folgt dem gewählten Pfeil' : 'Gruppe verschieben';
+          b.disabled = !!g.motionPathId;
+          b.addEventListener('click', () => {
+            const s = step();
+            moveGroup(i, dx * s, dy * s);
+            posX.inp.value = fmt(g.x);   // Inputfelder mitführen
+            posY.inp.value = fmt(g.y);
+          });
+          return b;
+        };
+        dpad.append(
+          mk('up', '↑', 0, -1),
+          mk('left', '←', -1, 0),
+          mk('right', '→', 1, 0),
+          mk('down', '↓', 0, 1)
+        );
+
+        // Drehen in 45°-Schritten (gegen / im Uhrzeigersinn).
+        const rotate = document.createElement('div');
+        rotate.className = 'rotate';
+        const mkRotate = (label, delta, title) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener('click', () => {
+            rotateGroup(i, delta);
+            rotInp.value = fmt(g.rot);   // Winkelanzeige mitführen
+          });
+          return b;
+        };
+        rotate.append(
+          mkRotate('↺', -45, 'Gegen den Uhrzeigersinn drehen (−45°)'),
+          mkRotate('↻', 45, 'Im Uhrzeigersinn drehen (+45°)')
+        );
+
+        // Text bearbeiten (nur bei Gruppen mit <text>, z. B. „Freitext").
+        let edit = null;
+        if (g.editable) {
+          edit = document.createElement('button');
+          edit.className = 'del-btn';   // gleiche kompakte Größe
+          edit.type = 'button';
+          edit.textContent = '✎';
+          edit.title = 'Text bearbeiten';
+          edit.addEventListener('click', () => {
+            const next = prompt('Text bearbeiten:', groupText(g));
+            if (next !== null) setGroupText(i, next);
+          });
+        }
+
+        const dup = document.createElement('button');
+        dup.className = 'del-btn';   // gleiche kompakte Größe
+        dup.type = 'button';
+        dup.textContent = '⧉';
+        dup.title = 'Gruppe duplizieren';
+        dup.addEventListener('click', () => duplicateGroup(i));
+
+        const del = document.createElement('button');
+        del.className = 'del-btn';
+        del.type = 'button';
+        del.textContent = '✕';
+        del.title = 'Gruppe entfernen';
+        del.addEventListener('click', () => deleteGroup(i));
+
+        actions.append(reorder, dpad, rotate, ...(edit ? [edit] : []), dup, del);
+        row.append(info, actions);
+        listEl.appendChild(row);
+      });
+    }
+
+    // ---- Beispiel / Leeren / Canvas-Größe ----------------------------------
+
+    // Beispiel-Szene: die ersten Elemente der Palette als Gruppen platzieren.
+    function loadExample() {
+      scene.groups = [];
+      gidCounter = 0;
+      const els = Array.isArray(window.ELEMENTS) ? window.ELEMENTS : [];
+      const spots = [[40, 50], [210, 50], [120, 160]];
+      els.slice(0, 3).forEach((item, i) => {
+        const inner = extractSvg(item.svg);
+        if (!inner) return;
+        const [x, y] = spots[i] || [20 + i * 24, 20 + i * 24];
+        scene.groups.push(makeGroup(item.name, inner, x, y));
+      });
+      renderScene();
+    }
+
+    function clearScene() {
+      scene.groups = [];
+      renderScene();
+    }
+
+    function applySize() {
+      scene.width = Math.max(1, parseInt($('canvas-w').value, 10) || scene.width);
+      scene.height = Math.max(1, parseInt($('canvas-h').value, 10) || scene.height);
+      renderScene();
+    }
+
+    // Hintergrund aus den Steuerelementen übernehmen (Transparent / Farbe / Muster).
+    function updateBackground() {
+      const mode = $('bg-mode').value;
+      const c1 = $('bg-color').value;
+      const c2 = $('bg-color2').value;
+      // Sichtbarkeit der abhängigen Bedienelemente steuern.
+      $('bg-pattern-type').hidden = mode !== 'pattern';
+      $('bg-color').hidden = mode === 'none';
+      $('bg-color2').hidden = mode !== 'pattern';
+      if (mode === 'color') {
+        scene.background = { type: 'solid', color: c1 };
+      } else if (mode === 'pattern') {
+        scene.background = { type: 'pattern', pattern: $('bg-pattern-type').value, c1, c2 };
+      } else {
+        scene.background = null;
+      }
+      renderScene();
+    }
+
+    // ---- Download ----------------------------------------------------------
+
+    // Aktuelles Vorschau-SVG serialisieren (mit xmlns, ohne interne data-*).
+    function currentSvgString() {
+      const el = preview.querySelector('svg');
+      if (!el) return null;
+      const clone = el.cloneNode(true);
+      if (!clone.getAttribute('xmlns')) {
+        clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      }
+      // Zieh-Griffe / Overlays gehören nicht in den Export.
+      clone.querySelectorAll('[data-overlay]').forEach((el) => el.remove());
+      // Interne Marker aus dem Export entfernen.
+      clone.querySelectorAll('g[data-gid]').forEach((g) => {
+        g.removeAttribute('data-gid');
+        g.removeAttribute('data-name');
+        g.removeAttribute('data-arrow');
+      });
+      return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+             new XMLSerializer().serializeToString(clone);
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function downloadSvg() {
+      const s = currentSvgString();
+      if (!s) { alert('Nichts zum Herunterladen – Szene ist leer.'); return; }
+      downloadBlob(new Blob([s], { type: 'image/svg+xml;charset=utf-8' }), 'grafik.svg');
+    }
+
+    // Pixelmaße aus dem SVG bestimmen (width/height, sonst viewBox).
+    function svgDimensions(el) {
+      let w = parseFloat(el.getAttribute('width'));
+      let h = parseFloat(el.getAttribute('height'));
+      const vb = el.getAttribute('viewBox');
+      if ((!w || !h) && vb) {
+        const p = vb.split(/[\s,]+/).map(Number);
+        if (p.length === 4) { w = w || p[2]; h = h || p[3]; }
+      }
+      return { w: w || 300, h: h || 150 };
+    }
+
+    // Optischer Mittelpunkt des tatsächlich gezeichneten Inhalts (per getBBox),
+    // NICHT der geometrischen Mitte des viewBox/width/height-Rahmens (w/2, h/2) —
+    // manche Vorlagen (z. B. die Körperteile) haben absichtlich einen größeren
+    // Rahmen, damit w/2,h/2 auf einem Gelenk statt der Mitte liegt (fürs Drehen
+    // per ↺/↻). Für "Pfad folgen" soll aber immer die optische Mitte auf dem
+    // Pfad liegen; Drehen bleibt davon unberührt (nutzt weiterhin w/2, h/2).
+    // Ergebnis wird pro Vorlagen-Inhalt gecacht (SVG-String als Key).
+    const bboxCenterCache = new Map();
+    function contentBBoxCenter(svgInner, w, h) {
+      if (bboxCenterCache.has(svgInner)) return bboxCenterCache.get(svgInner);
+      let center = null;
+      try {
+        const doc = new DOMParser().parseFromString(svgInner, 'image/svg+xml');
+        const el = doc.querySelector('svg');
+        if (el && !doc.querySelector('parsererror')) {
+          const host = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          host.style.cssText = 'position:fixed; width:0; height:0; overflow:hidden;';
+          document.body.appendChild(host);
+          const imported = document.importNode(el, true);
+          host.appendChild(imported);
+          const bbox = imported.getBBox();
+          document.body.removeChild(host);
+          if (bbox.width > 0 || bbox.height > 0) {
+            center = { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 };
+          }
+        }
+      } catch (e) { /* Fallback unten */ }
+      if (!center) center = { x: w / 2, y: h / 2 };
+      bboxCenterCache.set(svgInner, center);
+      return center;
+    }
+
+    // Ein SVG-Textstring auf einen <canvas> rastern (Basis für PNG-Export und
+    // die einzelnen Frames des GIF-Exports). Löst mit dem fertigen Canvas auf.
+    function rasterizeSvgToCanvas(svgStr, w, h, scale) {
+      return new Promise((resolve, reject) => {
+        const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(w * scale);
+          canvas.height = Math.round(h * scale);
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+          resolve(canvas);
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Rasterung fehlgeschlagen')); };
+        img.src = url;
+      });
+    }
+
+    function downloadPng() {
+      const el = preview.querySelector('svg');
+      const s = currentSvgString();
+      if (!el || !s) { alert('Nichts zum Herunterladen – Szene ist leer.'); return; }
+      const scale = parseFloat($('scale').value) || 1;
+      const { w, h } = svgDimensions(el);
+      rasterizeSvgToCanvas(s, w, h, scale)
+        .then((canvas) => canvas.toBlob((blob) => {
+          if (!blob) { alert('PNG-Export fehlgeschlagen.'); return; }
+          downloadBlob(blob, 'grafik.png');
+        }, 'image/png'))
+        .catch(() => alert('PNG-Export fehlgeschlagen. Enthält ein Element externe Ressourcen?'));
+    }
+
+    // ---- GIF-Export ----------------------------------------------------------
+    // Rendert die Bewegung mehrerer Gruppen als animiertes GIF. Läuft unabhängig
+    // vom SMIL-<animateMotion> in der Live-Vorschau: Position/Rotation werden für
+    // jeden Frame selbst berechnet (per getPointAtLength auf dem Original-Pfad,
+    // absolute Koordinaten) und als statische Momentaufnahme gerastert — dasselbe
+    // Prinzip wie beim PNG-Export, nur einmal pro Frame wiederholt.
+
+    let gifJsPromise = null;
+    function ensureGifJs() {
+      if (window.GIF) return Promise.resolve();
+      if (gifJsPromise) return gifJsPromise;
+      gifJsPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/gif.js.optimized@1.0.1/dist/gif.js';
+        s.onload = () => resolve();
+        s.onerror = () => { gifJsPromise = null; reject(new Error('gif.js konnte nicht geladen werden')); };
+        document.head.appendChild(s);
+      });
+      return gifJsPromise;
+    }
+
+    function animatedGroups() {
+      return scene.groups.filter((g) => g.kind === 'element' && motionPathGroup(g));
+    }
+
+    // Worker-Skripte dürfen nicht direkt von einer fremden Origin (CDN) erzeugt
+    // werden (SecurityError) — daher den Text selbst laden und als same-origin
+    // Blob-URL bereitstellen.
+    let gifWorkerUrlPromise = null;
+    function ensureGifWorkerUrl() {
+      if (gifWorkerUrlPromise) return gifWorkerUrlPromise;
+      gifWorkerUrlPromise = fetch('https://cdn.jsdelivr.net/npm/gif.js.optimized@1.0.1/dist/gif.worker.js')
+        .then((r) => {
+          if (!r.ok) throw new Error('Worker-Skript konnte nicht geladen werden');
+          return r.text();
+        })
+        .then((text) => URL.createObjectURL(new Blob([text], { type: 'application/javascript' })))
+        .catch((e) => { gifWorkerUrlPromise = null; throw e; });
+      return gifWorkerUrlPromise;
+    }
+
+    async function downloadGif() {
+      const animated = animatedGroups();
+      if (!animated.length) {
+        alert('Keine Bewegung in der Szene — mindestens eine Gruppe muss über „Pfad folgen" einem Pfeil zugewiesen sein. Nutze sonst PNG.');
+        return;
+      }
+      const btn = $('dl-gif');
+      btn.disabled = true;
+      const originalLabel = btn.textContent;
+      btn.textContent = 'Lädt …';
+      let workerUrl;
+      try {
+        [, workerUrl] = await Promise.all([ensureGifJs(), ensureGifWorkerUrl()]);
+      } catch (e) {
+        alert('GIF-Bibliothek konnte nicht geladen werden (Internetverbindung nötig).');
+        btn.disabled = false; btn.textContent = originalLabel;
+        return;
+      }
+
+      const { width, height } = scene;
+      const scale = parseFloat($('scale').value) || 1;
+      const fps = 20;
+      // Eine Runde der langsamsten Animation reicht als Vorschau-Länge.
+      const totalDuration = Math.max(...animated.map((g) => (g.motionDelay || 0) + Math.max(0.1, g.motionDuration || 1)));
+      const frameCount = Math.min(200, Math.max(2, Math.round(totalDuration * fps)));
+
+      // Unsichtbares Mess-SVG: ein <path> je genutztem Pfeil, um per
+      // getTotalLength/getPointAtLength exakte Punkte auf der Originalkurve
+      // (Catmull-Rom-Bézier bei geschwungenen Pfeilen inklusive) abzufragen.
+      const measureSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      measureSvg.style.cssText = 'position:fixed; width:0; height:0; overflow:hidden;';
+      document.body.appendChild(measureSvg);
+      const measurePaths = new Map();
+      // Pfad-Referenz und Original-Werte je Gruppe EINMAL vorab auflösen (nicht
+      // erst im Frame-Loop, da motionPathId dort pro Frame kurz geleert wird —
+      // ein erneutes motionPathGroup(g) würde ab dem zweiten Frame ins Leere laufen).
+      const groupInfo = animated.map((g) => {
+        const mp = motionPathGroup(g);
+        if (!measurePaths.has(mp.id)) {
+          const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          p.setAttribute('d', arrowPath(mp));
+          measureSvg.appendChild(p);
+          measurePaths.set(mp.id, p);
+        }
+        return { g, path: measurePaths.get(mp.id) };
+      });
+
+      // Nur g.rot wird pro Frame temporär überschrieben (für "drehen") — Position
+      // läuft komplett über motionFrameOverride, siehe groupTransform().
+      const saved = animated.map((g) => ({ g, rot: g.rot }));
+
+      const gif = new GIF({
+        workers: 2,
+        quality: 10,
+        width: Math.round(width * scale),
+        height: Math.round(height * scale),
+        workerScript: workerUrl,
+      });
+
+      try {
+        for (let i = 0; i < frameCount; i++) {
+          const t = i / fps;
+          const frameOverride = new Map();
+          for (const { g, path } of groupInfo) {
+            const len = path.getTotalLength();
+            const duration = Math.max(0.1, g.motionDuration || 1);
+            const delay = Math.max(0, g.motionDelay || 0);
+            const loop = g.motionLoop !== false;
+            let frac;
+            if (t < delay) frac = 0;
+            else {
+              const raw = (t - delay) / duration;
+              frac = loop ? (raw % 1) : Math.min(raw, 1);
+            }
+            const pt = path.getPointAtLength(frac * len);
+            frameOverride.set(g.id, { x: pt.x, y: pt.y });
+            if (g.motionRotate) {
+              const eps = Math.max(0.01, len * 0.01);
+              const p1 = path.getPointAtLength(Math.max(0, frac * len - eps));
+              const p2 = path.getPointAtLength(Math.min(len, frac * len + eps));
+              g.rot = Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI;
+            }
+          }
+          // Override nur für den Moment der SVG-Erzeugung setzen (statische
+          // Momentaufnahme dieses Frames, optisch zentriert wie in der
+          // Live-Vorschau — siehe groupTransform/generateSvgString), danach
+          // sofort wieder löschen.
+          motionFrameOverride = frameOverride;
+          const svgStr = generateSvgString();
+          motionFrameOverride = null;
+          const canvas = await rasterizeSvgToCanvas(svgStr, width, height, scale);
+          gif.addFrame(canvas, { delay: 1000 / fps, copy: true });
+        }
+
+        await new Promise((resolve, reject) => {
+          gif.on('finished', (blob) => { downloadBlob(blob, 'animation.gif'); resolve(); });
+          gif.on('abort', () => reject(new Error('GIF-Export abgebrochen')));
+          gif.render();
+        });
+      } catch (e) {
+        console.error('GIF-Export fehlgeschlagen:', e);
+        alert('GIF-Export fehlgeschlagen.');
+      } finally {
+        saved.forEach(({ g, rot }) => { g.rot = rot; });
+        motionFrameOverride = null;
+        document.body.removeChild(measureSvg);
+        renderScene();
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
+    }
+
+    // ---- Tabs (Gruppen / Quelltext) ----------------------------------------
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab').forEach((t) =>
+        t.classList.toggle('active', t.dataset.tab === name));
+      const groups = name === 'groups';
+      $('groups').hidden = !groups;
+      input.hidden = groups;
+      $('load-source').hidden = groups;
+    }
+
+    // ---- Quelltext laden -----------------------------------------------------
+    // Erlaubt, ein zuvor mit diesem Drawer erzeugtes SVG (aus dem Quelltext-Tab
+    // kopiert oder per „SVG ↓" heruntergeladen) wieder als Szene zu übernehmen.
+    // Eigene Exporte tragen data-gid/data-name/data-arrow -> verlustfrei. Beim
+    // Download werden diese drei Marker entfernt (siehe currentSvgString); dann
+    // wird bestmöglich rekonstruiert: Gruppengröße aus der verschachtelten
+    // <svg> im Inhalt, Pfeile an Pfad+Pfeilspitzen-Marker erkannt. Geschwungene
+    // Pfeile verlieren dabei ihre Zwischenpunkte (Start/Ende bleiben erhalten).
+
+    // "translate(x y) [rotate(a cx cy)] [translate(cx cy) scale(s) translate(-cx -cy)]"
+    function parseTransform(str) {
+      const out = { x: 0, y: 0, rot: 0, scale: 1 };
+      const tr = str.match(/translate\(\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*\)/);
+      if (tr) { out.x = parseFloat(tr[1]); out.y = parseFloat(tr[2]); }
+      const rot = str.match(/rotate\(\s*(-?[\d.]+)/);
+      if (rot) out.rot = ((parseFloat(rot[1]) % 360) + 360) % 360;
+      const sc = str.match(/scale\(\s*(-?[\d.]+)/);
+      if (sc) out.scale = parseFloat(sc[1]);
+      return out;
+    }
+
+    // Alle Durchgangspunkte eines Pfad-d-Attributs in Reihenfolge lesen: bei
+    // "M"/"L" ist das Zahlenpaar direkt der Punkt, bei "C" nur das letzte
+    // Zahlenpaar (die zwei davor sind nur Bézier-Kontrollgriffe, keine echten
+    // Wegpunkte — arrowPath() erzeugt bei geschwungenen Pfeilen genau diese
+    // Form, die Kurve läuft exakt durch jeden ursprünglichen Punkt). So lassen
+    // sich sowohl gerade (M…L…L) als auch geschwungene (M…C…C) Pfeile
+    // vollständig samt Zwischenpunkten zurückwandeln, nicht nur Start/Ende.
+    function parsePathWaypoints(d) {
+      if (!d) return null;
+      const cmds = d.match(/[ML][^MLC]*|C[^MLC]*/g);
+      if (!cmds) return null;
+      const points = [];
+      let curved = false;
+      for (const cmd of cmds) {
+        if (cmd[0] === 'C') curved = true;
+        const nums = cmd.slice(1).match(/-?[\d.]+/g);
+        if (!nums || nums.length < 2) continue;
+        points.push({ x: parseFloat(nums[nums.length - 2]), y: parseFloat(nums[nums.length - 1]) });
+      }
+      return points.length >= 2 ? { points, curved } : null;
+    }
+
+    function loadFromSource() {
+      const text = input.value;
+      const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+      const svg = doc.querySelector('svg');
+      if (!svg || doc.querySelector('parsererror')) {
+        alert('Kein gültiges SVG erkannt.');
+        return;
+      }
+      if (!confirm('Aktuelle Szene durch den eingefügten Quelltext ersetzen?')) return;
+
+      const { w, h } = svgDimensions(svg);
+      const newGroups = [];
+      let newBackground = null;
+      let maxGid = 0;
+
+      for (const child of Array.from(svg.children)) {
+        const tag = child.tagName.toLowerCase();
+        if (tag === 'defs') continue;
+
+        // Vollflächiges Hintergrund-Rechteck (nur einfarbig wird erkannt).
+        if (tag === 'rect') {
+          const rw = parseFloat(child.getAttribute('width'));
+          const rh = parseFloat(child.getAttribute('height'));
+          const fill = child.getAttribute('fill') || '';
+          if (rw === w && rh === h && fill && !fill.startsWith('url(')) {
+            newBackground = { type: 'solid', color: fill };
+          }
+          continue;
+        }
+
+        if (tag !== 'g') continue;
+
+        const gid = child.getAttribute('data-gid');
+        const numGid = gid && /^g(\d+)$/.test(gid) ? parseInt(gid.slice(1), 10) : 0;
+        if (numGid > maxGid) maxGid = numGid;
+
+        const isArrow = child.getAttribute('data-arrow') === '1' || !!child.querySelector('path[marker-end]');
+
+        if (isArrow) {
+          const path = child.querySelector('path[marker-end]') || child.querySelector('path');
+          const parsed = path && parsePathWaypoints(path.getAttribute('d'));
+          if (!parsed) continue;
+          const pts = parsed.points;
+          newGroups.push({
+            kind: 'arrow',
+            id: gid || ('g' + (++gidCounter)),
+            name: child.getAttribute('data-name') || 'Pfeil',
+            x1: pts[0].x, y1: pts[0].y, x2: pts[pts.length - 1].x, y2: pts[pts.length - 1].y,
+            points: pts.slice(1, -1), curved: parsed.curved,
+            dotted: !!(path && path.getAttribute('stroke-dasharray')),
+            color: (path && path.getAttribute('stroke')) || '#4f8cff',
+            width: (path && parseFloat(path.getAttribute('stroke-width'))) || 3,
+            linkId: null,
+          });
+        } else {
+          const inner = child.innerHTML.trim();
+          if (!inner) continue;
+          const innerSvgEl = child.querySelector('svg');
+          const dims = innerSvgEl ? svgDimensions(innerSvgEl) : { w: 100, h: 100 };
+          const t = parseTransform(child.getAttribute('transform') || '');
+          const editable = !!new DOMParser().parseFromString(inner, 'image/svg+xml').querySelector('text');
+          newGroups.push({
+            kind: 'element',
+            id: gid || ('g' + (++gidCounter)),
+            name: child.getAttribute('data-name') || 'Importiertes Element',
+            svg: inner,
+            x: t.x, y: t.y, rot: t.rot, scale: t.scale,
+            w: dims.w, h: dims.h,
+            editable,
+            linkId: null,
+          });
+        }
+      }
+
+      if (!newGroups.length && !newBackground) {
+        alert('Im eingefügten SVG wurden keine Gruppen erkannt.');
+        return;
+      }
+
+      scene.width = Math.max(1, Math.round(w));
+      scene.height = Math.max(1, Math.round(h));
+      scene.background = newBackground;
+      scene.groups = newGroups;
+      gidCounter = Math.max(gidCounter, maxGid);
+
+      syncControlsFromScene();
+      renderScene();
+      switchTab('groups');
+    }
+
+    // ---- Palette -----------------------------------------------------------
+
+    // Eine Element-Karte (Vorschau + Name) bauen; Klick fügt sie als Gruppe hinzu.
+    function buildPaletteCard(item) {
+      const card = document.createElement('button');
+      card.className = 'element';
+      card.type = 'button';
+      card.title = 'Als Gruppe hinzufügen: ' + item.name;
+
+      const thumb = document.createElement('div');
+      thumb.className = 'thumb';
+      // Vorschau sicher parsen (kein innerHTML mit fremdem Markup als HTML).
+      const doc = new DOMParser().parseFromString(item.svg, 'image/svg+xml');
+      const svg = doc.querySelector('svg');
+      if (svg && !doc.querySelector('parsererror')) {
+        thumb.appendChild(document.importNode(svg, true));
+      } else {
+        thumb.textContent = '⚠';
+      }
+
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = item.name;
+
+      card.appendChild(thumb);
+      card.appendChild(name);
+      card.addEventListener('click', () => addGroup(item));
+      return card;
+    }
+
+    // Palette aus window.ELEMENTS (elements-data.js) aufbauen. Elemente ohne
+    // Gruppe (kein Unterordner in elements/) erscheinen zuerst einzeln, danach
+    // je Unterordner ein ein-/ausklappbarer Abschnitt (Titel = Ordnername).
+    function buildPalette() {
+      const el = $('palette');
+      const list = Array.isArray(window.ELEMENTS) ? window.ELEMENTS : [];
+      el.innerHTML = '';
+      if (!list.length) {
+        const p = document.createElement('div');
+        p.className = 'palette-empty';
+        p.textContent = 'Keine Elemente geladen. Lege .svg-Dateien in elements/ ab und führe ./build-elements.sh aus.';
+        el.appendChild(p);
+        return;
+      }
+
+      const groupOrder = [];
+      const groups = new Map();
+      for (const item of list) {
+        if (!item.group) continue;
+        if (!groups.has(item.group)) { groups.set(item.group, []); groupOrder.push(item.group); }
+        groups.get(item.group).push(item);
+      }
+
+      for (const item of list) {
+        if (!item.group) el.appendChild(buildPaletteCard(item));
+      }
+
+      for (const groupName of groupOrder) {
+        const section = document.createElement('div');
+        section.className = 'palette-group';
+
+        const header = document.createElement('button');
+        header.type = 'button';
+        header.className = 'palette-group-header';
+        const label = document.createElement('span');
+        label.textContent = groupName;
+        const chev = document.createElement('span');
+        chev.className = 'chev';
+        chev.textContent = '▾';
+        header.append(label, chev);
+        header.addEventListener('click', () => section.classList.toggle('collapsed'));
+
+        const itemsWrap = document.createElement('div');
+        itemsWrap.className = 'palette-group-items';
+        groups.get(groupName).forEach((item) => itemsWrap.appendChild(buildPaletteCard(item)));
+
+        section.append(header, itemsWrap);
+        el.appendChild(section);
+      }
+    }
+
+    // ---- Standardwerte anwenden --------------------------------------------
+
+    // Farbeingabe normalisieren: '#rrggbb'/'rrggbb'/'rgb'-Kurzform -> '#rrggbb';
+    // alles andere (z. B. CSS-Namen wie 'tomato') unverändert durchreichen.
+    function normColor(s) {
+      s = String(s).trim();
+      if (/^#?[0-9a-fA-F]{6}$/.test(s)) return s[0] === '#' ? s : '#' + s;
+      if (/^#?[0-9a-fA-F]{3}$/.test(s)) {
+        const t = s.replace('#', '');
+        return '#' + t.split('').map((c) => c + c).join('');
+      }
+      return s;
+    }
+
+    // DEFAULTS mit den URL-Parametern zusammenführen (Parameter haben Vorrang).
+    function readDefaults() {
+      const p = new URLSearchParams(location.search);
+      const out = { ...DEFAULTS };
+      const wv = parseInt(p.get('w') ?? p.get('width'), 10);
+      const hv = parseInt(p.get('h') ?? p.get('height'), 10);
+      if (Number.isFinite(wv) && wv > 0) out.width = wv;
+      if (Number.isFinite(hv) && hv > 0) out.height = hv;
+      const bg = p.get('bg');
+      if (bg !== null) out.bg = bg;
+      const ex = p.get('example');
+      if (ex !== null) out.example = /^(1|true|yes|ja|on)$/i.test(ex);
+      return out;
+    }
+
+    // Standardwerte auf Szene und Bedienelemente übertragen und initial rendern.
+    function applyDefaults() {
+      const d = readDefaults();
+      scene.width = Math.max(1, d.width | 0) || scene.width;
+      scene.height = Math.max(1, d.height | 0) || scene.height;
+      $('canvas-w').value = scene.width;
+      $('canvas-h').value = scene.height;
+
+      const bg = String(d.bg ?? '').trim();
+      if (bg === '' || /^(transparent|none)$/i.test(bg)) {
+        scene.background = null;
+        $('bg-mode').value = 'none';
+      } else {
+        const c = normColor(bg);
+        scene.background = { type: 'solid', color: c };
+        $('bg-mode').value = 'color';
+        if (/^#[0-9a-fA-F]{6}$/.test(c)) $('bg-color').value = c;
+      }
+      // Sichtbarkeit der abhängigen Farbfelder wie in updateBackground schalten.
+      $('bg-pattern-type').hidden = $('bg-mode').value !== 'pattern';
+      $('bg-color').hidden = $('bg-mode').value === 'none';
+      $('bg-color2').hidden = $('bg-mode').value !== 'pattern';
+
+      if (d.example) loadExample();   // rendert selbst
+      else renderScene();             // leere Szene mit Größe/Hintergrund
+    }
+
+    // Ist mindestens ein bekannter URL-Parameter gesetzt? (Konfig-Link erkennen)
+    function hasUrlParams() {
+      const p = new URLSearchParams(location.search);
+      return ['w', 'width', 'h', 'height', 'bg', 'example'].some((k) => p.has(k));
+    }
+
+    // Start-Rangfolge: expliziter URL-Konfig-Link > gespeicherter Stand > DEFAULTS.
+    function initScene() {
+      if (hasUrlParams()) { applyDefaults(); return; }
+      if (loadSavedScene()) { syncControlsFromScene(); renderScene(); return; }
+      applyDefaults();
+    }
+
+    // ---- Verdrahtung & Start -----------------------------------------------
+
+    $('dl-svg').addEventListener('click', downloadSvg);
+    $('dl-png').addEventListener('click', downloadPng);
+    $('dl-gif').addEventListener('click', downloadGif);
+    $('anim-toggle').addEventListener('click', toggleAnimation);
+    // Palette-Menü (mobil): öffnen/schließen über Button, ✕ und Backdrop.
+    const closePalette = () => document.body.classList.remove('palette-open');
+    $('palette-toggle').addEventListener('click', () => document.body.classList.toggle('palette-open'));
+    $('palette-close').addEventListener('click', closePalette);
+    $('palette-backdrop').addEventListener('click', closePalette);
+
+    $('add-arrow').addEventListener('click', addArrow);
+    $('example').addEventListener('click', loadExample);
+    $('clear').addEventListener('click', clearScene);
+    $('link-btn').addEventListener('click', linkSelected);
+    $('load-source').addEventListener('click', loadFromSource);
+    $('canvas-w').addEventListener('change', applySize);
+    $('canvas-h').addEventListener('change', applySize);
+    $('bg-mode').addEventListener('change', updateBackground);
+    $('bg-pattern-type').addEventListener('change', updateBackground);
+    $('bg-color').addEventListener('input', updateBackground);
+    $('bg-color2').addEventListener('input', updateBackground);
+    document.querySelectorAll('.tab').forEach((t) =>
+      t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+    // Ziehen in der Vorschau: Gruppen (am Element) und Pfeilpunkte (an den Griffen).
+    preview.addEventListener('pointerdown', dragStart);
+
+    buildPalette();
+    initScene();
+  </script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+<!-- name: Stange -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 64" width="22" height="64">
+  <!-- Standfuß -->
+  <ellipse cx="11" cy="59" rx="9" ry="3.5" fill="#334155"/>
+  <!-- Stange (rot) -->
+  <rect x="8" y="6" width="6" height="52" rx="2" fill="#ef4444" stroke="#7f1d1d" stroke-width="1"/>
+  <!-- weiße Ringe -->
+  <rect x="8" y="16" width="6" height="7" fill="#ffffff"/>
+  <rect x="8" y="32" width="6" height="7" fill="#ffffff"/>
+  <rect x="8" y="48" width="6" height="7" fill="#ffffff"/>
+</svg>

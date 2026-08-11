@@ -1,0 +1,8 @@
+<!-- name: Ring -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+  <!-- Bodenring (Aufsicht) — Größe ca. Spielerkörper -->
+  <circle cx="20" cy="20" r="12" fill="none" stroke="#3b82f6" stroke-width="5"/>
+  <!-- Kanten für etwas Tiefe -->
+  <circle cx="20" cy="20" r="14.5" fill="none" stroke="#1e40af" stroke-width="1"/>
+  <circle cx="20" cy="20" r="9.5" fill="none" stroke="#1e40af" stroke-width="1"/>
+</svg>

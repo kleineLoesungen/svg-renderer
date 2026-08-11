@@ -1,0 +1,8 @@
+<!-- name: Hütchen (orange) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+  <!-- Kegel -->
+  <polygon points="20,5 29,32 11,32"
+           fill="#f97316" stroke="#9a3412" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Standfläche -->
+  <rect x="7" y="31" width="26" height="5" rx="2" fill="#ea580c" stroke="#9a3412" stroke-width="1.5"/>
+</svg>

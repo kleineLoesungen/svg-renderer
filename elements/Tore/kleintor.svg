@@ -1,0 +1,14 @@
+<!-- name: Kleintor -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 44" width="120" height="44">
+  <!-- Netzfläche (vorne/unten offen) -->
+  <rect x="4" y="4" width="112" height="36" rx="2" fill="#f1f5f9"/>
+  <!-- Netz-Andeutung -->
+  <path d="M32 6 L32 39 M60 6 L60 39 M88 6 L88 39 M4 22 L116 22"
+        stroke="#cbd5e1" stroke-width="1"/>
+  <!-- Rahmen: Pfosten + Latte -->
+  <path d="M4 40 L4 4 L116 4 L116 40" fill="none"
+        stroke="#334155" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Kennzeichnung -->
+  <text x="60" y="28" font-family="sans-serif" font-size="14" font-weight="700"
+        text-anchor="middle" fill="#334155">Klein</text>
+</svg>

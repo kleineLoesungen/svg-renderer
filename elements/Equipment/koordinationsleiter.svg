@@ -1,0 +1,13 @@
+<!-- name: Koordinationsleiter -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 200" width="56" height="200">
+  <!-- Außenrahmen -->
+  <rect x="6" y="6" width="44" height="188" fill="none" stroke="#eab308" stroke-width="3"/>
+  <!-- Sprossen -->
+  <line x1="6" y1="30"  x2="50" y2="30"  stroke="#eab308" stroke-width="3"/>
+  <line x1="6" y1="54"  x2="50" y2="54"  stroke="#eab308" stroke-width="3"/>
+  <line x1="6" y1="78"  x2="50" y2="78"  stroke="#eab308" stroke-width="3"/>
+  <line x1="6" y1="102" x2="50" y2="102" stroke="#eab308" stroke-width="3"/>
+  <line x1="6" y1="126" x2="50" y2="126" stroke="#eab308" stroke-width="3"/>
+  <line x1="6" y1="150" x2="50" y2="150" stroke="#eab308" stroke-width="3"/>
+  <line x1="6" y1="174" x2="50" y2="174" stroke="#eab308" stroke-width="3"/>
+</svg>

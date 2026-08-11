@@ -1,0 +1,5 @@
+<!-- name: Oberkörper -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 54 210" width="54" height="210">
+  <!-- Oberkörper: Drehzentrum (27,105) liegt auf dem unteren Rand -> Ansatzpunkt Hüfte -->
+  <rect x="3" y="0" width="48" height="105" rx="14" fill="#dc2626" stroke="#7f1d1d" stroke-width="3"/>
+</svg>
